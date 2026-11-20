@@ -132,6 +132,19 @@ function analysisURL(summaryID: number): string {
     return `/api/v1/screen-test/summaries/${summaryID}/report-data`
 }
 
+// A summary's analysis must still match the overview it was listed in.
+export async function readAnalysis(
+    summary: V2Summary,
+    signal: AbortSignal
+): Promise<V2Analysis> {
+    const analysis = await readReportJSON<V2Analysis>(
+        analysisURL(summary.summary_id),
+        signal
+    )
+    if (analysis.updated_at !== summary.updated_at) throw new ReportStaleError()
+    return analysis
+}
+
 // A summary attaches only when both reads succeed, so partial analysis never
 // attaches.
 export async function readSummary(
@@ -140,8 +153,7 @@ export async function readSummary(
 ): Promise<{ results: ResultsDocument; analysis: V2Analysis }> {
     const [results, analysis] = await Promise.all([
         readReportJSON<ResultsDocument>(resultsURL(summary.summary_id), signal),
-        readReportJSON<V2Analysis>(analysisURL(summary.summary_id), signal),
+        readAnalysis(summary, signal),
     ])
-    if (analysis.updated_at !== summary.updated_at) throw new ReportStaleError()
     return { results, analysis }
 }

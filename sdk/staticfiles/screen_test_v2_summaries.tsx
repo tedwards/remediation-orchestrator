@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { loadedSummary } from './screen_test_v2_adapter'
-import { failureAction, readSummary } from './screen_test_v2_api'
+import { failureAction, readAnalysis, readSummary } from './screen_test_v2_api'
 import type { SummaryState, V2Summary } from './screen_test_v2_types'
 
 // near turns true once, within 200px of the scrolling main element, and never
@@ -36,11 +36,31 @@ export function useNearViewport() {
     return { ref, near }
 }
 
-// An absent state means the summary has not been requested.
+// busy covers a post and its read-back. unknownAfter is the summary's refresh
+// sequence when the outcome became unknown, and only an applied read started
+// after it settles that outcome.
+export type CorrectionLock = {
+    busy: boolean
+    unknownAfter?: { summaryID: number; sequence: number }
+}
+
+// The drawer remounts its findings, so their locks live with the summaries.
+export type CorrectionOwner = {
+    lockOf(failureID: number): CorrectionLock | undefined
+    begin(failureID: number): boolean
+    markUnknown(failureID: number, summaryID: number): void
+    finish(failureID: number): void
+    refreshAnalysis(summaryID: number): Promise<void>
+}
+
+// An absent state means the summary has not been requested. refreshAnalysis
+// re-reads only a loaded summary's analysis, keeping its results. Only the
+// newest refresh of a summary may replace its analysis or report its error.
 export function useSummaries(summaries: readonly V2Summary[]): {
     states: ReadonlyMap<number, SummaryState>
     request: (summaryID: number) => void
     retry: (summaryID: number) => void
+    corrections: CorrectionOwner
 } {
     const [states, setStates] = useState<ReadonlyMap<number, SummaryState>>(
         () => {
@@ -54,6 +74,27 @@ export function useSummaries(summaries: readonly V2Summary[]): {
             })
         )
     }, [summaries])
+    const latest = useRef(states)
+    useEffect(() => {
+        latest.current = states
+    }, [states])
+    const refreshes = useRef(new Map<number, number>())
+    const [locks, setLocks] = useState<ReadonlyMap<number, CorrectionLock>>(
+        () => {
+            return new Map()
+        }
+    )
+    // The ref answers a second activation before the state commits.
+    const lockRef = useRef(locks)
+    const updateLocks = useCallback(
+        (change: (next: Map<number, CorrectionLock>) => void) => {
+            const next = new Map(lockRef.current)
+            change(next)
+            lockRef.current = next
+            setLocks(next)
+        },
+        []
+    )
     const requested = useRef(new Set<number>())
     const controller = useRef(new AbortController())
     // A remount, as StrictMode does in development, must request again.
@@ -106,7 +147,82 @@ export function useSummaries(summaries: readonly V2Summary[]): {
         },
         [request]
     )
-    return { states, request, retry }
+    const refreshAnalysis = useCallback(
+        async (summaryID: number) => {
+            const { signal } = controller.current
+            if (signal.aborted) return
+            const state = latest.current.get(summaryID)
+            const summary = summariesByID.get(summaryID)
+            if (state?.kind !== 'loaded' || !summary)
+                throw new Error(`Report summary ${summaryID} is not loaded.`)
+            const sequence = (refreshes.current.get(summaryID) ?? 0) + 1
+            refreshes.current.set(summaryID, sequence)
+            try {
+                const analysis = await readAnalysis(summary, signal)
+                if (
+                    signal.aborted ||
+                    refreshes.current.get(summaryID) !== sequence
+                )
+                    return
+                const refreshed = loadedSummary(state.results, analysis)
+                setStates((previous) => {
+                    return new Map(previous).set(summaryID, refreshed)
+                })
+                updateLocks((next) => {
+                    for (const [failureID, lock] of next) {
+                        const after = lock.unknownAfter
+                        if (after?.summaryID !== summaryID) continue
+                        if (sequence <= after.sequence) continue
+                        if (lock.busy) next.set(failureID, { busy: true })
+                        else next.delete(failureID)
+                    }
+                })
+            } catch (caught) {
+                if (
+                    !signal.aborted &&
+                    refreshes.current.get(summaryID) === sequence
+                )
+                    throw caught
+            }
+        },
+        [summariesByID, updateLocks]
+    )
+    const corrections = useMemo((): CorrectionOwner => {
+        return {
+            lockOf(failureID) {
+                return locks.get(failureID)
+            },
+            begin(failureID) {
+                if (lockRef.current.has(failureID)) return false
+                updateLocks((next) => {
+                    next.set(failureID, { busy: true })
+                })
+                return true
+            },
+            markUnknown(failureID, summaryID) {
+                const sequence = refreshes.current.get(summaryID) ?? 0
+                updateLocks((next) => {
+                    next.set(failureID, {
+                        busy: true,
+                        unknownAfter: { summaryID, sequence },
+                    })
+                })
+            },
+            finish(failureID) {
+                updateLocks((next) => {
+                    const after = next.get(failureID)?.unknownAfter
+                    if (after)
+                        next.set(failureID, {
+                            busy: false,
+                            unknownAfter: after,
+                        })
+                    else next.delete(failureID)
+                })
+            },
+            refreshAnalysis,
+        }
+    }, [locks, updateLocks, refreshAnalysis])
+    return { states, request, retry, corrections }
 }
 
 function useSummaryRetry(

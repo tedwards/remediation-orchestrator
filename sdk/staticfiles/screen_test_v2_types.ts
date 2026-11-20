@@ -112,6 +112,12 @@ export type ResultsDocument = {
 export type V2Category = { value: string; label: string }
 
 export type V2Finding = {
+    // prism_category is what PRISM recorded. category is the effective
+    // category: the operator's when one is recorded, otherwise PRISM's.
+    prism_category: string
+    operator_category: string | null
+    can_confirm: boolean
+    can_edit: boolean
     failure_id: number
     test_step: string | null
     category: string

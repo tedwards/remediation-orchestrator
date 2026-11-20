@@ -14,6 +14,11 @@ import type {
     V2Finding,
     V2Recommendation,
 } from './screen_test_v2_types'
+import {
+    categoryLabel,
+    FindingActions,
+    hasFindingReview,
+} from './screen_test_v2_corrections'
 import { jumpToResult, useAccordionField } from './screen_test_v2_state'
 import type { ReportView, UpdateView } from './screen_test_v2_state'
 import type {
@@ -24,6 +29,7 @@ import type {
     TestRecord,
     V2Summary,
 } from './screen_test_v2_types'
+import type { CorrectionOwner } from './screen_test_v2_summaries'
 
 const PRISM_TINT = {
     background:
@@ -88,14 +94,12 @@ function hasReason(finding: V2Finding): boolean {
               !!(finding.normalized_reason || finding.likely_root_cause)
 }
 
-function classification(view: FindingView, categories: V2Category[]): string {
-    const { finding } = view
-    if (!finding.category) return pendingLabel(finding)
-    const option = categories.find((item) => {
-        return item.value === finding.category
-    })
-    // Unknown categories remain as recorded.
-    return option?.label ?? finding.category
+function classification(
+    category: string,
+    pending: string,
+    categories: V2Category[]
+): string {
+    return category ? categoryLabel(category, categories) : pending
 }
 
 // An analysis that has not completed reads as its status, never as a
@@ -213,9 +217,12 @@ function groupFindings(
     const groups = new Map<string, Group>()
     for (const view of findings) {
         const { finding } = view
+        // A correction replaces the classifier attribution that is shown.
         const key = JSON.stringify([
             finding.category || pendingLabel(finding),
-            finding.classifier_source,
+            finding.operator_category !== null
+                ? 'operator'
+                : finding.classifier_source,
         ])
         const group = groups.get(key) ?? {
             view,
@@ -255,21 +262,40 @@ function ClassificationLine({
         .filter(Boolean)
         .join(' · ')
     const color = finding.category ? 'purple-violet' : 'gray-slate'
-    const label = classification(view, categories)
-    const separator = finding.classifier_source && scope ? ' · ' : ''
+    const label = classification(
+        finding.category,
+        pendingLabel(finding),
+        categories
+    )
+    const corrected = finding.operator_category !== null
+    const attribution = corrected
+        ? 'Operator correction'
+        : finding.classifier_source
+    const separator = attribution && scope ? ' · ' : ''
     return (
         <span
             data-testid="report-prism-classification"
             nve-layout="row gap:sm align:vertical-center align:wrap"
         >
             <nve-badge container="flat" color={color}>
+                {corrected && (
+                    <nve-icon
+                        slot="prefix-icon"
+                        name="person"
+                        aria-hidden="true"
+                    />
+                )}
                 {label}
             </nve-badge>
-            {(finding.classifier_source || scope) && (
+            {(attribution || scope) && (
                 <span nve-text="body sm muted">
-                    <span style={{ textTransform: 'uppercase' }}>
-                        {finding.classifier_source}
-                    </span>
+                    {corrected ? (
+                        attribution
+                    ) : (
+                        <span style={{ textTransform: 'uppercase' }}>
+                            {attribution}
+                        </span>
+                    )}
                     {separator}
                     {scope}
                 </span>
@@ -301,38 +327,65 @@ function ReasonLine({
     record,
     categories,
     listed,
+    corrections,
 }: {
     view: FindingView
     record: TestRecord
     categories: V2Category[]
     listed: boolean
+    corrections: CorrectionOwner
 }) {
     const { finding } = view
     const recorded = hasReason(finding)
-    if (!listed && !recorded) return null
+    const corrected = finding.operator_category !== null
+    // A corrected finding's reasoning is still PRISM's, so it names what PRISM
+    // recorded.
+    const attributed = listed || corrected
+    const reviewable = hasFindingReview(finding)
+    if (!attributed && !recorded && !reviewable) return null
     const step = finding.test_step ?? record.test.test_name
-    const category = classification(view, categories)
+    const recordedCategory = classification(
+        finding.prism_category,
+        pendingLabel(finding),
+        categories
+    )
     const separator = recorded ? ': ' : ''
     return (
-        <p data-testid="report-prism-reasoning-line" nve-text="body sm">
-            {listed && (
-                <>
-                    {step}
-                    {' · '}
-                    {category}
-                    {finding.classifier_source && (
+        <div nve-layout="column gap:sm">
+            {(attributed || recorded) && (
+                <p data-testid="report-prism-reasoning-line" nve-text="body sm">
+                    {attributed && (
                         <>
-                            {' · '}
-                            <span style={{ textTransform: 'uppercase' }}>
-                                {finding.classifier_source}
-                            </span>
+                            {step}
+                            {recordedCategory && (
+                                <>
+                                    {' · '}
+                                    {recordedCategory}
+                                </>
+                            )}
+                            {finding.classifier_source && (
+                                <>
+                                    {' · '}
+                                    <span
+                                        style={{ textTransform: 'uppercase' }}
+                                    >
+                                        {finding.classifier_source}
+                                    </span>
+                                </>
+                            )}
+                            {separator}
                         </>
                     )}
-                    {separator}
-                </>
+                    <NativeReason finding={finding} />
+                </p>
             )}
-            <NativeReason finding={finding} />
-        </p>
+            <FindingActions
+                finding={finding}
+                summaryID={record.summaryID}
+                categories={categories}
+                corrections={corrections}
+            />
+        </div>
     )
 }
 
@@ -343,6 +396,7 @@ export function PrismDecision({
     entries,
     choice,
     categories,
+    corrections,
     view,
     update,
 }: {
@@ -351,6 +405,7 @@ export function PrismDecision({
     entries: NodeChoice[]
     choice?: NodeChoice
     categories: V2Category[]
+    corrections: CorrectionOwner
     view: ReportView
     update: UpdateView
 }) {
@@ -381,7 +436,7 @@ export function PrismDecision({
         recommendation?.summary_text ||
         trace_url ||
         findings.some(({ finding }) => {
-            return hasReason(finding)
+            return hasReason(finding) || hasFindingReview(finding)
         })
     )
     const listed = findings.length > 1
@@ -452,6 +507,7 @@ export function PrismDecision({
                                         record={record}
                                         categories={categories}
                                         listed={listed}
+                                        corrections={corrections}
                                     />
                                 )
                             })}

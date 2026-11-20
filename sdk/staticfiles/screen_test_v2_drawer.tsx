@@ -18,7 +18,7 @@ import { PrismDecision } from './screen_test_v2_prism'
 import { ReportResults } from './screen_test_v2_results'
 import { SearchFilter, selectionExcluded } from './screen_test_v2_rows'
 import type { SearchOption } from './screen_test_v2_rows'
-import type { useSummaries } from './screen_test_v2_summaries'
+import type { CorrectionOwner, useSummaries } from './screen_test_v2_summaries'
 import {
     isSelected,
     jumpToResult,
@@ -376,8 +376,13 @@ function ErrorObject({ error }: { error: RawTest['error'] }) {
 function Evidence({
     sourceName,
     categories,
+    corrections,
     ...selection
-}: ScopeSelection & { sourceName: string; categories: V2Category[] }) {
+}: ScopeSelection & {
+    sourceName: string
+    categories: V2Category[]
+    corrections: CorrectionOwner
+}) {
     const { row, record, entries, choice, view, update } = selection
     const { test } = record
     // Shared results and labeled contexts keep every scope in the picker.
@@ -418,7 +423,11 @@ function Evidence({
                         <p nve-text="body" style={{ whiteSpace: 'pre-wrap' }}>
                             {message ?? 'Not recorded'}
                         </p>
-                        <PrismDecision {...selection} categories={categories} />
+                        <PrismDecision
+                            {...selection}
+                            categories={categories}
+                            corrections={corrections}
+                        />
                     </div>
                 </nve-card-content>
             </nve-card>
@@ -547,10 +556,12 @@ function useScopeSelection(
 function ResultDrawer({
     overview,
     list,
+    corrections,
     ...selection
 }: Selection & {
     overview: V2Overview
     list: RefObject<HTMLElement | null>
+    corrections: CorrectionOwner
 }) {
     const { record, view, update } = selection
     const panel = useRef<HTMLElement>(null)
@@ -627,6 +638,7 @@ function ResultDrawer({
                     {...selection}
                     sourceName={stored.name}
                     categories={overview.categories}
+                    corrections={corrections}
                     onScopeChange={changeScope}
                 />
             </nve-panel-content>
@@ -821,6 +833,7 @@ export function ResultsWorkspace({
                         overview={overview}
                         list={list}
                         {...selected}
+                        corrections={summaryLoader.corrections}
                         view={view}
                         update={update}
                     />
