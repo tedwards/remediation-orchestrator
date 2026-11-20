@@ -5,9 +5,15 @@ import { useCallback } from 'react'
 import { TextFilter } from './components/TextFilter'
 import { DataTable } from './components/table/DataTable'
 import type { Column } from './components/table/DataTable'
-import { statusTone } from './screen_test_v2_adapter'
+import { shortHostname, statusTone } from './screen_test_v2_adapter'
 import type { ReportView, UpdateView } from './screen_test_v2_state'
-import type { NodeChoice, RawMetric, TestRecord } from './screen_test_v2_types'
+import type {
+    NodeChoice,
+    RawMetric,
+    RawTest,
+    LoadedSummary,
+    TestRecord,
+} from './screen_test_v2_types'
 
 type MetricRow = {
     metric: RawMetric
@@ -16,6 +22,7 @@ type MetricRow = {
     scope: string
     // The parser's stored assessment. null means none was recorded.
     outcome: boolean | null
+    explorer: { href: string; label: string } | null
 }
 
 // Containment keeps native max-content grid rows from sizing to long values.
@@ -27,11 +34,101 @@ const wrap = {
     width: '100%',
 } as const
 
+function utcDate(ms: number): string {
+    return new Date(ms).toISOString().slice(0, 10)
+}
+
+// Date.parse can roll a nonexistent day, such as February 30, into the next
+// month, so the calendar date is checked first. A time without a zone would
+// read as browser local time, so it must record Z or an offset.
+function recordedTime(time: string): number {
+    const match =
+        /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i.exec(
+            time
+        )
+    if (!match) return NaN
+    const [, year, month, day] = match
+    const date = new Date(
+        Date.UTC(Number(year), Number(month) - 1, Number(day))
+    )
+    return date.getUTCMonth() === Number(month) - 1 &&
+        date.getUTCDate() === Number(day)
+        ? Date.parse(time)
+        : NaN
+}
+
+// A complete test window is used as recorded. Missing or one-sided test times
+// fall back to 30 days ending on the root timestamp. An unreadable time or a
+// reversed window gets no link.
+function explorerDates(
+    timestamp: string,
+    test: RawTest
+): { from: string; to: string } | null {
+    const [start, end] = [test.start_time, test.end_time].map((time) => {
+        return time === undefined ? undefined : recordedTime(time)
+    })
+    if (Number.isNaN(start) || Number.isNaN(end)) return null
+    if (start !== undefined && end !== undefined)
+        return end < start ? null : { from: utcDate(start), to: utcDate(end) }
+    const root = recordedTime(timestamp)
+    if (Number.isNaN(root)) return null
+    return {
+        from: utcDate(root - (30 - 1) * 86_400_000),
+        to: utcDate(root),
+    }
+}
+
+// The Explorer endpoint caps its node regex at 200 UTF-8 bytes and reads any
+// bracket as Slurm notation, so a filter beyond either gets no link.
+const MAX_NODE_FILTER_BYTES = 200
+
 // Outcomes are read from the parser's assessments and never computed here.
 function metricRows(
+    summary: LoadedSummary,
     record: TestRecord,
     choice: NodeChoice | undefined
 ): MetricRow[] {
+    const dates = explorerDates(summary.results.timestamp, record.test)
+    const tenant = new URL(window.location.href).searchParams.get('tenant')
+    // A whole result is one node's measurement only when it has no context
+    // entries and its entries name one node, or, without entries, the summary
+    // records one host.
+    const entries = record.test.per_host_results ?? []
+    const hosts = record.contextEntries.length
+        ? new Set<string>()
+        : new Set(
+              record.nodeEntries.length
+                  ? record.nodeEntries.map((i) => {
+                        return entries[i].hostname
+                    })
+                  : summary.environment
+          )
+    const [first] = hosts
+    const singleHost = hosts.size === 1 ? first : null
+    function explorerLink(
+        metric: RawMetric,
+        host: string | null
+    ): MetricRow['explorer'] {
+        if (typeof metric.value !== 'number' || !host || !dates) return null
+        const node = shortHostname(host).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const filter = `^${node}$`
+        if (
+            filter.includes('[') ||
+            new TextEncoder().encode(filter).length > MAX_NODE_FILTER_BYTES
+        )
+            return null
+        const params = new URLSearchParams()
+        if (tenant) params.set('tenant', tenant)
+        params.set('test_name', record.test.test_name)
+        params.set('metric_name', metric.name)
+        params.set('node_filter', filter)
+        params.set('from', dates.from)
+        params.set('to', dates.to)
+        return {
+            href: `/screen-test/metrics/explore?${params.toString()}`,
+            label: `Explore ${metric.name} for ${record.test.test_name} · ${host} in Metric Explorer`,
+        }
+    }
     const outcomes = record.analysis?.metric_outcomes ?? []
     const metrics = record.test.metrics ?? []
     // Ingestion stores whole-test metrics, then each per-host entry's metrics.
@@ -47,6 +144,10 @@ function metricRows(
             pointer: `${choice?.scopePath}/metrics/${i}`,
             scope: choice?.entry.hostname ?? '',
             outcome: outcomes[offset + i] ?? null,
+            explorer: explorerLink(
+                metric,
+                choice?.kind === 'node' ? choice.entry.hostname : null
+            ),
         }
     })
     const whole = metrics.map((metric, i) => {
@@ -55,6 +156,7 @@ function metricRows(
             pointer: `${record.path}/metrics/${i}`,
             scope: 'Whole result',
             outcome: outcomes[i] ?? null,
+            explorer: explorerLink(metric, singleHost),
         }
     })
     return [...owned, ...whole]
@@ -93,12 +195,31 @@ function MetricOutcome({ outcome }: { outcome: boolean | null }) {
     return <nve-badge status={statusTone(label)}>{label}</nve-badge>
 }
 
+function MetricName({ row }: { row: MetricRow }) {
+    const name = <span style={wrap}>{row.metric.name}</span>
+    if (!row.explorer) return name
+    return (
+        <a
+            href={row.explorer.href}
+            aria-label={row.explorer.label}
+            target="_blank"
+            rel="noopener"
+            nve-text="body sm link"
+            nve-layout="row gap:xs align:vertical-center"
+            style={{ width: '100%' }}
+        >
+            {name}
+            <nve-icon name="arrow-angle" size="sm" aria-hidden="true" />
+        </a>
+    )
+}
+
 const COLUMNS: Column<MetricRow>[] = [
     {
         id: 'name',
         header: 'Metric',
         render: function renderName(row) {
-            return <span style={wrap}>{row.metric.name}</span>
+            return <MetricName row={row} />
         },
     },
     {
@@ -241,11 +362,13 @@ function MetricsToolbar({
 }
 
 export function ReportMetrics({
+    summary,
     record,
     choice,
     view,
     update,
 }: {
+    summary: LoadedSummary
     record: TestRecord
     choice: NodeChoice | undefined
     view: ReportView
@@ -270,7 +393,7 @@ export function ReportMetrics({
         },
         [update]
     )
-    const rows = metricRows(record, choice)
+    const rows = metricRows(summary, record, choice)
     const withCriteria = rows.filter((row) => {
         return criteriaParts(row.metric).length > 0
     })

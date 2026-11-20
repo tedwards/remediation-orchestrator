@@ -424,6 +424,7 @@ function Evidence({
             </span>
             <ErrorObject error={test.error} />
             <ReportMetrics
+                summary={selection.summary}
                 record={record}
                 choice={choice}
                 view={view}

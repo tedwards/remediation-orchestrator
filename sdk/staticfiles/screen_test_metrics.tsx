@@ -257,9 +257,8 @@ function getTestMetricMap(): TestMetricMap {
     return JSON.parse(el.textContent) as TestMetricMap
 }
 
-function readUrlFilters(
-    testMetricMap: TestMetricMap
-): Partial<Filters> & { error?: string } {
+// The recent catalog is not an allowlist for links to recorded history.
+function readUrlFilters(): Partial<Filters> & { error?: string } {
     const params = new URLSearchParams(window.location.search)
     const testName = params.get('test_name') ?? ''
     const metricName = params.get('metric_name') ?? ''
@@ -291,10 +290,8 @@ function readUrlFilters(
     }
 
     return {
-        testName: testMetricMap[testName] ? testName : '',
-        metricName: testMetricMap[testName]?.includes(metricName)
-            ? metricName
-            : '',
+        testName,
+        metricName: testName ? metricName : '',
         nodeFilter,
         tags,
         hwConfig,
@@ -391,18 +388,15 @@ function filtersFromPartial(p: Partial<Filters>): Filters {
     }
 }
 
-function useFiltersUrlSync(testMetricMap: TestMetricMap): {
+function useFiltersUrlSync(): {
     filters: Filters
     setFilters: React.Dispatch<React.SetStateAction<Filters>>
     initialUrlError: string | undefined
 } {
-    const initial = useMemo(
-        () => readUrlFilters(testMetricMap),
-        [testMetricMap]
-    )
+    const initial = useMemo(readUrlFilters, [])
     const [filters, setFilters] = useUrlSyncedState<Filters>(
         function readFilters(): Filters {
-            return filtersFromPartial(readUrlFilters(testMetricMap))
+            return filtersFromPartial(readUrlFilters())
         },
         writeUrlFilters
     )
@@ -497,16 +491,24 @@ function useFilterDrivenFetch(filters: Filters): {
 
 function MetricExplorerApp() {
     const testMetricMap = useMemo(getTestMetricMap, [])
-    const { filters, setFilters, initialUrlError } =
-        useFiltersUrlSync(testMetricMap)
+    const { filters, setFilters, initialUrlError } = useFiltersUrlSync()
     const { fetchResult, isPending } = useFilterDrivenFetch(filters)
 
     const pageState = derivePageState(filters, fetchResult, isPending)
-    const testNames = useMemo(
-        () => Object.keys(testMetricMap).sort(),
-        [testMetricMap]
-    )
-    const metricNames = testMetricMap[filters.testName] ?? []
+    // A linked test outside the recent catalog stays selectable.
+    const testNames = useMemo(() => {
+        return [
+            ...new Set([
+                ...Object.keys(testMetricMap),
+                ...(filters.testName ? [filters.testName] : []),
+            ]),
+        ].sort()
+    }, [testMetricMap, filters.testName])
+    const catalogMetrics = testMetricMap[filters.testName] ?? []
+    const metricNames =
+        filters.metricName && !catalogMetrics.includes(filters.metricName)
+            ? [...catalogMetrics, filters.metricName]
+            : catalogMetrics
 
     const [configPairs, setConfigPairs] = useState<
         { hw_config: string; sw_config: string }[]

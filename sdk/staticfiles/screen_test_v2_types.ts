@@ -79,6 +79,8 @@ export type RawMetric = {
 }
 
 export type RawTest = {
+    start_time?: string
+    end_time?: string
     test_name: string
     // Statuses stay strings so unknown producer values can still be shown.
     status: string
@@ -99,6 +101,7 @@ export type RawHostEntry = {
 }
 
 export type ResultsDocument = {
+    timestamp: string
     environment: { hosts: { hostname: string }[] }
     result_summary: { overall_status: string; bad_nodes?: string[] }
     results: { tests: RawTest[]; host_results?: RawHostEntry[] }
