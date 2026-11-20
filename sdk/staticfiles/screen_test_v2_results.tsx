@@ -16,6 +16,7 @@ import {
     statusTone,
 } from './screen_test_v2_adapter'
 import type { PhaseCardData } from './screen_test_v2_adapter'
+import { PhasePrism } from './screen_test_v2_prism'
 import { useNearViewport } from './screen_test_v2_summaries'
 import type { useSummaries } from './screen_test_v2_summaries'
 import { DANGER_CODE, PhaseTable, ResultsToolbar } from './screen_test_v2_rows'
@@ -152,10 +153,12 @@ function PhaseFailingNodes({ nodes }: { nodes: string }) {
 function PhaseCard({
     card: { phase, summaries },
     summaryLoader,
+    update,
     children,
 }: {
     card: PhaseCardData
     summaryLoader: SummaryLoader
+    update: UpdateView
     children: ReactNode
 }) {
     const { ref, near } = useNearViewport()
@@ -187,6 +190,16 @@ function PhaseCard({
                             members={memberList}
                         />
                         <PhaseFailingNodes nodes={failingList} />
+                        {summaries.map((summary) => {
+                            return (
+                                <PhasePrism
+                                    key={summary.summary_id}
+                                    summary={summary}
+                                    states={summaryLoader.states}
+                                    update={update}
+                                />
+                            )
+                        })}
                         {summaries.map((summary) => {
                             return (
                                 <SummaryResult
@@ -264,6 +277,7 @@ export function ReportResults({
                         key={card.phase?.key ?? UNASSIGNED_ANCHOR}
                         card={card}
                         summaryLoader={summaryLoader}
+                        update={update}
                     >
                         <PhaseTable
                             rows={phaseRows}

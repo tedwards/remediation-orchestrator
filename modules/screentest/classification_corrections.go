@@ -43,8 +43,8 @@ var hardwareCategories = []string{
 // ClassificationCategoryOption is one entry in the operator's picker: the value
 // the endpoint validates against, and the label an operator reads.
 type ClassificationCategoryOption struct {
-	Value string
-	Label string
+	Value string `json:"value"`
+	Label string `json:"label"`
 }
 
 // classificationCategoryOptions is the ordered picker source, and the only place

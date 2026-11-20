@@ -136,8 +136,22 @@ export function loadedSummary(
                 contextEntries,
             }
             if (!matched)
-                return { ...record, status: test.status, analysis: null }
+                return {
+                    ...record,
+                    status: test.status,
+                    analysis: null,
+                    findings: [],
+                }
             const testAnalysis = testAnalyses[position]
+            const scopes = new Map<string, string | null>()
+            for (const [i, entry] of (test.per_host_results ?? []).entries()) {
+                if (!FAILED_STATUSES.includes(entry.status)) continue
+                const step = `host_${entry.hostname}`
+                scopes.set(
+                    step,
+                    scopes.has(step) ? null : `${path}/per_host_results/${i}`
+                )
+            }
             const metricCount =
                 (test.metrics?.length ?? 0) +
                 (test.per_host_results ?? []).reduce((count, entry) => {
@@ -155,7 +169,17 @@ export function loadedSummary(
             // page keeps the producer's status.
             const status =
                 overridden && stored_status === 'PASSED' ? 'PASS' : test.status
-            return { ...record, status, analysis: testAnalysis }
+            return {
+                ...record,
+                status,
+                analysis: testAnalysis,
+                findings: testAnalysis.findings.map((finding) => {
+                    return {
+                        finding,
+                        scopePath: scopes.get(finding.test_step ?? '') ?? null,
+                    }
+                }),
+            }
         }
     )
     return { kind: 'loaded', results, analysis, matched, environment, records }

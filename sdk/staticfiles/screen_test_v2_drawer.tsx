@@ -14,6 +14,7 @@ import {
     statusTone,
 } from './screen_test_v2_adapter'
 import { ReportMetrics } from './screen_test_v2_metrics'
+import { PrismDecision } from './screen_test_v2_prism'
 import { ReportResults } from './screen_test_v2_results'
 import { SearchFilter, selectionExcluded } from './screen_test_v2_rows'
 import type { SearchOption } from './screen_test_v2_rows'
@@ -34,6 +35,7 @@ import type {
     LoadedSummary,
     TestRecord,
     V2Overview,
+    V2Category,
 } from './screen_test_v2_types'
 
 // Reserve room for the layout's page header, environment stripe and main
@@ -373,8 +375,9 @@ function ErrorObject({ error }: { error: RawTest['error'] }) {
 
 function Evidence({
     sourceName,
+    categories,
     ...selection
-}: ScopeSelection & { sourceName: string }) {
+}: ScopeSelection & { sourceName: string; categories: V2Category[] }) {
     const { row, record, entries, choice, view, update } = selection
     const { test } = record
     // Shared results and labeled contexts keep every scope in the picker.
@@ -415,6 +418,7 @@ function Evidence({
                         <p nve-text="body" style={{ whiteSpace: 'pre-wrap' }}>
                             {message ?? 'Not recorded'}
                         </p>
+                        <PrismDecision {...selection} categories={categories} />
                     </div>
                 </nve-card-content>
             </nve-card>
@@ -622,6 +626,7 @@ function ResultDrawer({
                 <Evidence
                     {...selection}
                     sourceName={stored.name}
+                    categories={overview.categories}
                     onScopeChange={changeScope}
                 />
             </nve-panel-content>

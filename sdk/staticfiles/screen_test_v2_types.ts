@@ -42,6 +42,7 @@ export type V2Overview = {
     phases: V2Phase[]
     sources: V2Summary[]
     artifacts: V2Artifact[]
+    categories: V2Category[]
 }
 
 // Only the fields the report displays. Other native options stay as recorded.
@@ -108,17 +109,46 @@ export type ResultsDocument = {
     producer?: { name: string; version: string }
 }
 
+export type V2Category = { value: string; label: string }
+
+export type V2Finding = {
+    failure_id: number
+    test_step: string | null
+    category: string
+    classifier_source: string | null
+    classification_state: string | null
+    description: string | null
+    normalized_reason: string | null
+    likely_root_cause: string | null
+}
+
+export type V2Recommendation = {
+    status: string
+    recommendation: string | null
+    summary_text: string | null
+    status_reason: string | null
+}
+
 export type V2TestAnalysis = {
     metric_outcomes: (boolean | null)[]
     test_name: string
     stored_status: string
     overridden: boolean
+    findings: V2Finding[]
 }
 
 export type V2Analysis = {
     summary_id: number
     updated_at: string
     results: V2TestAnalysis[]
+    recommendation: V2Recommendation | null
+    trace_url: string | null
+}
+
+// Native finding data stays intact beside its inferred scope.
+export type FindingView = {
+    finding: V2Finding
+    scopePath: string | null
 }
 
 export type TestRecord = {
@@ -134,6 +164,7 @@ export type TestRecord = {
     status: string
     // The stored analysis. Null in an unmatched summary.
     analysis: V2TestAnalysis | null
+    findings: FindingView[]
 }
 
 export type ResultRow = {

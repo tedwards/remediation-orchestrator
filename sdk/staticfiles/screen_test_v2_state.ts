@@ -340,7 +340,7 @@ export function followLegacyLink(overview: V2Overview): string | null {
 export function useAccordionField(
     view: ReportView,
     update: UpdateView,
-    field: 'configuration' | 'settings'
+    field: 'reasoning' | 'configuration' | 'settings'
 ) {
     const [element, setElement] = useState<HTMLElement | null>(null)
     useEffect(

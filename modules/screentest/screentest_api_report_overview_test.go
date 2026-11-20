@@ -253,7 +253,7 @@ func testAPIReportOverview(t *testing.T, pool *pgxpool.Pool) {
 		if !reflect.DeepEqual(artifacts, wantArtifacts) {
 			t.Fatalf("artifacts=%v, want %v", artifacts, wantArtifacts)
 		}
-		if len(got.Categories) < 2 || !reflect.DeepEqual(got.Categories[1], map[string]string{"Value": "NETWORK", "Label": "Network"}) {
+		if len(got.Categories) < 2 || !reflect.DeepEqual(got.Categories[1], map[string]string{"value": "NETWORK", "label": "Network"}) {
 			t.Fatalf("categories=%v", got.Categories)
 		}
 	})
