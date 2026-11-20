@@ -13,10 +13,17 @@ import {
     slurmNotation,
     statusTone,
 } from './screen_test_v2_adapter'
+import { ReportMetrics } from './screen_test_v2_metrics'
 import { ReportResults } from './screen_test_v2_results'
-import { selectionExcluded } from './screen_test_v2_rows'
+import { SearchFilter, selectionExcluded } from './screen_test_v2_rows'
+import type { SearchOption } from './screen_test_v2_rows'
 import type { useSummaries } from './screen_test_v2_summaries'
-import { isSelected, noSelection } from './screen_test_v2_state'
+import {
+    isSelected,
+    jumpToResult,
+    noSelection,
+    selectResult,
+} from './screen_test_v2_state'
 import type { ReportView, UpdateView } from './screen_test_v2_state'
 import type {
     NodeChoice,
@@ -38,7 +45,22 @@ type Selection = {
     record: TestRecord
     view: ReportView
     update: UpdateView
+    // All per-host entries across the row's records.
+    entries: NodeChoice[]
     choice?: NodeChoice
+}
+
+// An explicit choice keeps its evidence open: filters stay unless they would
+// hide the chosen record, and then clear as a Need Attention choice does.
+function chooseScope(
+    { row, view }: Selection,
+    record: TestRecord,
+    scope: string
+): Partial<ReportView> {
+    const next = { ...selectResult(record), scope }
+    return selectionExcluded([row], { ...view, ...next })
+        ? { ...jumpToResult(record), scope }
+        : next
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -61,6 +83,228 @@ async function returnFocus(trigger: HTMLElement | null): Promise<void> {
         (HTMLElement & { updateComplete?: Promise<unknown> }) | null
     await row?.updateComplete
     trigger?.focus()
+}
+
+type ScopeSelection = Selection & {
+    onScopeChange: (record: TestRecord, scope: string) => void
+}
+
+function NodeModes({
+    attention,
+    total,
+    showAll,
+    update,
+}: {
+    attention: number
+    total: number
+    showAll: boolean
+    update: UpdateView
+}) {
+    return (
+        <span nve-layout="row gap:sm align:wrap">
+            <nve-button
+                size="sm"
+                container="inline"
+                data-testid="report-node-mode"
+                pressed={!showAll}
+                disabled={!attention || undefined}
+                onClick={function showAttention() {
+                    update({ nodes: 'attention' })
+                }}
+            >
+                Needs attention · {attention}
+            </nve-button>
+            <nve-button
+                size="sm"
+                container="inline"
+                data-testid="report-node-mode"
+                pressed={showAll}
+                onClick={function showAllNodes() {
+                    update({ nodes: 'all' })
+                }}
+            >
+                All node results · {total}
+            </nve-button>
+        </span>
+    )
+}
+
+function NodeChoiceButton({
+    choice,
+    selected,
+    duplicate,
+    onScopeChange,
+}: {
+    choice: NodeChoice
+    selected: boolean
+    duplicate: boolean
+    onScopeChange: ScopeSelection['onScopeChange']
+}) {
+    const summary = duplicate
+        ? `summary #${choice.record.summaryID} · ${pointerLabel(choice.scopePath)} `
+        : ''
+    return (
+        <nve-button
+            data-testid="report-node-choice"
+            size="sm"
+            container="flat"
+            pressed={selected}
+            onClick={function chooseNode() {
+                onScopeChange(choice.record, choice.scopePath)
+            }}
+        >
+            <span nve-text="code">{choice.entry.hostname}</span> {summary}
+            <StatusBadge status={choice.entry.status} />
+        </nve-button>
+    )
+}
+
+function NodeSection(selection: ScopeSelection) {
+    const { record, view, update, onScopeChange } = selection
+    const nodes = selection.entries
+    const attention = nodes.filter((choice) => {
+        return needsAttention(choice.entry.status)
+    })
+    const showAll = view.nodes === 'all' || !attention.length
+    const visible = showAll ? nodes : attention
+    const current = nodes.find((choice) => {
+        return (
+            isSelected(choice.record, view) && choice.scopePath === view.scope
+        )
+    })
+    const counts = new Map<string, number>()
+    for (const { entry } of nodes)
+        counts.set(entry.hostname, (counts.get(entry.hostname) ?? 0) + 1)
+    const countText = `${countLabel(counts.size, 'node')} · ${attention.length} ${attention.length === 1 ? 'result needs' : 'results need'} attention`
+    return (
+        <section
+            aria-label="Nodes in this test"
+            nve-layout="column gap:sm pad:sm"
+            style={{
+                background: 'var(--nve-sys-layer-container-accent-background)',
+                borderRadius: 'var(--nve-ref-border-radius-md)',
+            }}
+        >
+            <div nve-layout="row gap:sm align:space-between align:wrap">
+                <h4 nve-text="heading xs" tabIndex={-1}>
+                    Nodes in this test
+                </h4>
+                <span nve-text="body sm muted">{countText}</span>
+            </div>
+            <NodeModes
+                attention={attention.length}
+                total={nodes.length}
+                showAll={showAll}
+                update={update}
+            />
+            <span nve-layout="row gap:xs align:wrap">
+                {visible.map((choice) => {
+                    const duplicate =
+                        (counts.get(choice.entry.hostname) ?? 0) > 1
+                    return (
+                        <NodeChoiceButton
+                            key={`${choice.record.summaryID} ${choice.scopePath}`}
+                            choice={choice}
+                            selected={choice === current}
+                            duplicate={duplicate}
+                            onScopeChange={onScopeChange}
+                        />
+                    )
+                })}
+            </span>
+            {current && !visible.includes(current) && (
+                <span nve-text="body sm">
+                    Viewing {current.entry.hostname}. Select All node results to
+                    see every node.
+                </span>
+            )}
+            {view.scope && (
+                <nve-button
+                    data-testid="report-whole-result"
+                    size="sm"
+                    container="inline"
+                    onClick={function chooseWholeResult() {
+                        onScopeChange(record, '')
+                    }}
+                >
+                    View whole result
+                </nve-button>
+            )}
+        </section>
+    )
+}
+
+function pickerChoices({ row, entries }: Selection): (SearchOption & {
+    record: TestRecord
+    scope: string
+})[] {
+    const byRecord = new Map<TestRecord, NodeChoice[]>()
+    for (const choice of entries) {
+        const list = byRecord.get(choice.record) ?? []
+        list.push(choice)
+        byRecord.set(choice.record, list)
+    }
+    const choices = row.records.flatMap((record, k) => {
+        const suffix = row.records.length > 1 ? ` · result ${k + 1}` : ''
+        const whole = {
+            value: `${record.summaryID} ${record.path}`,
+            label: `Whole result · ${record.status}${suffix}`,
+            record,
+            scope: '',
+            ordinal: 0,
+        }
+        const own = (byRecord.get(record) ?? []).map((choice, j) => {
+            const { hostname, status } = choice.entry
+            let kind = ''
+            if (choice.kind === 'pair') kind = ' · pair'
+            if (choice.kind === 'context') kind = ' · labeled context'
+            return {
+                value: `${record.summaryID} ${choice.scopePath}`,
+                label: `${hostname} · ${status}${kind}${suffix}`,
+                record,
+                scope: choice.scopePath,
+                ordinal: j + 1,
+            }
+        })
+        return [whole, ...own]
+    })
+    const counts = new Map<string, number>()
+    for (const { label } of choices)
+        counts.set(label, (counts.get(label) ?? 0) + 1)
+    return choices.map(({ ordinal, ...choice }) => {
+        return ordinal && (counts.get(choice.label) ?? 0) > 1
+            ? { ...choice, label: `${choice.label} · entry ${ordinal}` }
+            : choice
+    })
+}
+
+function ContextPicker(selection: ScopeSelection) {
+    const { view, onScopeChange } = selection
+    const choices = pickerChoices(selection)
+    if (choices.length < 2) return null
+    const selected = choices.find((choice) => {
+        return isSelected(choice.record, view) && choice.scope === view.scope
+    })
+    function chooseContext(value: string): void {
+        const choice = choices.find((item) => {
+            return item.value === value
+        })
+        if (!choice) throw new Error('Unknown evidence choice.')
+        onScopeChange(choice.record, choice.scope)
+    }
+    return (
+        <div nve-layout="row" style={{ width: '100%' }}>
+            <SearchFilter
+                label={`Choose result, node or pair · ${choices.length} recorded choices`}
+                testId="report-context-picker"
+                value={selected?.value ?? ''}
+                options={choices}
+                placeholder="Search recorded names"
+                required
+                onValueChange={chooseContext}
+            />
+        </div>
+    )
 }
 
 function ScopeHeading({ row, record, choice }: Selection) {
@@ -115,9 +359,18 @@ function ErrorObject({ error }: { error: RawTest['error'] }) {
     )
 }
 
-function Evidence(selection: Selection) {
-    const { record, choice } = selection
+function Evidence(selection: ScopeSelection) {
+    const { row, record, entries, choice, view, update } = selection
     const { test } = record
+    // Shared results and labeled contexts keep every scope in the picker.
+    const showNodeButtons =
+        entries.length >= 2 &&
+        row.records.every((item) => {
+            return item.nodeEntries.length > 0
+        }) &&
+        entries.every((item) => {
+            return item.kind === 'node'
+        })
     const { producer } = selection.summary.results
     // A scoped entry shows only its own message, never the whole test's.
     const message = choice
@@ -135,6 +388,7 @@ function Evidence(selection: Selection) {
         : ''
     return (
         <div nve-layout="column gap:lg pad-y:sm pad-x:md">
+            {!showNodeButtons && <ContextPicker {...selection} />}
             <nve-card>
                 <nve-card-content>
                     <div
@@ -149,10 +403,17 @@ function Evidence(selection: Selection) {
                     </div>
                 </nve-card-content>
             </nve-card>
+            {showNodeButtons && <NodeSection {...selection} />}
             <span nve-text="body sm">
                 <strong>Recorded tags</strong> {tags}
             </span>
             <ErrorObject error={test.error} />
+            <ReportMetrics
+                record={record}
+                choice={choice}
+                view={view}
+                update={update}
+            />
             <span data-testid="report-evidence-source" nve-text="body sm">
                 <strong>Source</strong> summary #{record.summaryID} · {pointer}
                 {producerText}
@@ -214,6 +475,50 @@ function useDrawerClose(
     )
 }
 
+function useScopeSelection(
+    panel: RefObject<HTMLElement | null>,
+    selection: Selection
+) {
+    const { view, update } = selection
+    const scopeFocus = useRef(false)
+    function changeScope(next: TestRecord, scope: string): void {
+        scopeFocus.current = !isSelected(next, view) || scope !== view.scope
+        update(chooseScope(selection, next, scope))
+    }
+    useEffect(
+        function focusSelectedScope() {
+            if (!scopeFocus.current) return
+            scopeFocus.current = false
+            let cancelled = false
+            async function focusScope(): Promise<void> {
+                const picker = panel.current?.querySelector<
+                    HTMLElement & { updateComplete?: Promise<unknown> }
+                >('[data-testid="report-context-picker"]')
+                // A new native combobox must initialize before its input can focus.
+                await picker?.updateComplete
+                if (cancelled) return
+                const target =
+                    picker?.querySelector<HTMLElement>('input') ??
+                    panel.current?.querySelector<HTMLElement>(
+                        '[data-testid="report-node-choice"][pressed]'
+                    ) ??
+                    panel.current?.querySelector<HTMLElement>(
+                        '[aria-label="Nodes in this test"] h4'
+                    )
+                if (!target)
+                    throw new Error('Selected scope focus target is missing.')
+                target.focus()
+            }
+            void focusScope()
+            return function cancelFocus() {
+                cancelled = true
+            }
+        },
+        [panel, view.source, view.path, view.scope]
+    )
+    return changeScope
+}
+
 function ResultDrawer({
     overview,
     list,
@@ -224,6 +529,7 @@ function ResultDrawer({
 }) {
     const { record, view, update } = selection
     const panel = useRef<HTMLElement>(null)
+    const changeScope = useScopeSelection(panel, selection)
     useDrawerClose(panel, list, update)
     const stored = overview.sources.find((summary) => {
         return summary.summary_id === record.summaryID
@@ -233,6 +539,8 @@ function ResultDrawer({
     })
     const phasePrefix = phase ? `${phaseTitle(phase)} · ` : ''
     const position = selection.summary.records.indexOf(record) + 1
+    const overridden =
+        record.analysis?.overridden && record.status !== record.test.status
     const expandLabel = view.expanded ? 'Back to results' : 'Expand evidence'
     // nve-panel neither scrolls nor lets its body shrink, so a bounded panel
     // scrolls its body instead.
@@ -252,7 +560,7 @@ function ResultDrawer({
                 borderRadius: 'var(--nve-ref-border-radius-md)',
             }}
         >
-            <nve-panel-header>
+            <nve-panel-header data-testid="report-selected-header">
                 <div slot="title" nve-layout="column gap:xs">
                     <span nve-text="body sm medium muted">Selected result</span>
                     <h3 nve-text="heading sm">{record.test.test_name}</h3>
@@ -262,6 +570,16 @@ function ResultDrawer({
                     </span>
                     <span nve-layout="row gap:sm align:vertical-center align:wrap">
                         <StatusBadge status={record.status} />
+                        {overridden && (
+                            <>
+                                <nve-badge status="accent" container="flat">
+                                    Overridden
+                                </nve-badge>
+                                <span nve-text="body sm muted">
+                                    Producer verdict: {record.test.status}
+                                </span>
+                            </>
+                        )}
                         <nve-button
                             container="inline"
                             size="sm"
@@ -279,13 +597,14 @@ function ResultDrawer({
                 key={`${view.source} ${view.path}`}
                 style={contentStyle}
             >
-                <Evidence {...selection} />
+                <Evidence {...selection} onScopeChange={changeScope} />
             </nve-panel-content>
         </nve-panel>
     )
 }
 
 type SelectedResult = {
+    entries: NodeChoice[]
     row: ResultRow
     record: TestRecord
     choice: NodeChoice | undefined
@@ -308,9 +627,15 @@ function useSelectedResult(
     const record = row?.records.find((item) => {
         return isSelected(item, view)
     })
+    const entries = useMemo(
+        function rowChoices() {
+            return row ? nodeChoices(row) : []
+        },
+        [row]
+    )
     const choice =
         row && view.scope
-            ? nodeChoices(row).find((item) => {
+            ? entries.find((item) => {
                   return (
                       isSelected(item.record, view) &&
                       item.scopePath === view.scope
@@ -338,7 +663,7 @@ function useSelectedResult(
     )
     if (!row || !record || missing || excluded) return null
     if (selectedState?.kind !== 'loaded') return null
-    return { row, record, choice, summary: selectedState }
+    return { row, record, entries, choice, summary: selectedState }
 }
 
 // Beside the list, the drawer may grow to the list's height before its body
@@ -436,8 +761,8 @@ export function ResultsWorkspace({
     const open = selected !== null
     const allowance = useDrawerAllowance(list, drawer, open, view.expanded)
     useRevealDrawer(list, drawer, view, open, allowance)
-    const listLayout = open ? 'span:12 @lg|span:7' : 'span:12'
-    const drawerLayout = view.expanded ? 'span:12' : 'span:12 @lg|span:5'
+    const listLayout = open ? 'span:12 @xl|span:5' : 'span:12'
+    const drawerLayout = view.expanded ? 'span:12' : 'span:12 @xl|span:7'
     return (
         <div nve-layout="grid gap:lg">
             <div

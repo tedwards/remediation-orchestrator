@@ -9,6 +9,14 @@ import type {
     V2Summary,
 } from './screen_test_v2_types'
 
+// Stored outcomes must describe the same metric population as the document.
+export class ReportMetricPopulationError extends Error {
+    constructor() {
+        super('Report data could not be read.')
+        this.name = 'ReportMetricPopulationError'
+    }
+}
+
 class ReportRequestError extends Error {
     status: number
     constructor(message: string, status: number) {
@@ -29,6 +37,7 @@ class ReportStaleError extends Error {
 // Other client errors need the request or access problem fixed.
 export function failureAction(error: unknown): 'retry' | 'reload' | null {
     if (error instanceof ReportStaleError) return 'reload'
+    if (error instanceof ReportMetricPopulationError) return null
     if (!(error instanceof ReportRequestError) || error.status >= 500)
         return 'retry'
     return error.status === 404 ? 'reload' : null

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { ReportMetricPopulationError } from './screen_test_v2_api'
 import type {
     AttentionItem,
     NodeChoice,
@@ -137,6 +138,18 @@ export function loadedSummary(
             if (!matched)
                 return { ...record, status: test.status, analysis: null }
             const testAnalysis = testAnalyses[position]
+            const metricCount =
+                (test.metrics?.length ?? 0) +
+                (test.per_host_results ?? []).reduce((count, entry) => {
+                    return count + (entry.metrics?.length ?? 0)
+                }, 0)
+            // Missing assessments remain neutral. Partial populations cannot be
+            // matched to the producer's metrics.
+            if (
+                testAnalysis.metric_outcomes.length > 0 &&
+                testAnalysis.metric_outcomes.length !== metricCount
+            )
+                throw new ReportMetricPopulationError()
             const { stored_status, overridden } = testAnalysis
             // Stored FAILED drops the producer's precise failure status, so the
             // page keeps the producer's status.

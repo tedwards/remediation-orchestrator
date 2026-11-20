@@ -3,12 +3,19 @@
 
 import { useCallback, useRef } from 'react'
 import { useUrlSyncedState } from './components/useUrlSyncedState'
+import { PAGE_SIZE_OPTIONS } from './components/table/DataTable'
 import { decodeFragment } from './fragment_target'
 import { defaultScope } from './screen_test_v2_adapter'
 import type { TestRecord, V2Overview, V2Phase } from './screen_test_v2_types'
 
 // A choice lists its default first.
-type Field = 'text' | 'flag' | 'page' | 'id' | readonly [string, string]
+type Field =
+    'text' | 'flag' | 'page' | 'id' | 'size' | readonly [string, string]
+
+// Show more metric evidence before paging without changing the shared table's
+// default. This must remain one of PAGE_SIZE_OPTIONS so the native pager can
+// represent it.
+const DEFAULT_METRIC_SIZE = 100
 
 const FIELDS = {
     test: 'text',
@@ -27,6 +34,8 @@ const FIELDS = {
     metric_query: 'text',
     metric_mode: ['criteria', 'all'],
     metric_page: 'page',
+    // The page means different rows at another size, so a link carries both.
+    metric_size: 'size',
     artifact: 'text',
     configuration: 'flag',
     settings: 'flag',
@@ -36,7 +45,7 @@ type Decoded<F extends Field> = F extends 'text'
     ? string
     : F extends 'flag'
       ? boolean
-      : F extends 'page' | 'id'
+      : F extends 'page' | 'id' | 'size'
         ? number
         : F[number]
 
@@ -57,6 +66,7 @@ function isValidValue(field: Field, value: string): boolean {
     if (field === 'text') return value.length <= 4096
     if (field === 'flag') return value === '0' || value === '1'
     if (field === 'page' || field === 'id') return isPositiveSafeInteger(value)
+    if (field === 'size') return PAGE_SIZE_OPTIONS.map(String).includes(value)
     return field.includes(value)
 }
 
@@ -64,6 +74,7 @@ function decode(field: Field, value: string): string | boolean | number {
     if (field === 'text') return value
     if (field === 'flag') return value === '1'
     if (field === 'page') return Number(value || 1)
+    if (field === 'size') return Number(value || DEFAULT_METRIC_SIZE)
     if (field === 'id') return Number(value || 0)
     return value || field[0]
 }
@@ -71,6 +82,8 @@ function decode(field: Field, value: string): string | boolean | number {
 function encode(field: Field, value: string | boolean | number): string {
     if (field === 'flag') return value ? '1' : ''
     if (field === 'page') return value === 1 ? '' : String(value)
+    if (field === 'size')
+        return value === DEFAULT_METRIC_SIZE ? '' : String(value)
     if (field === 'id') return value === 0 ? '' : String(value)
     if (field === 'text') return String(value)
     return value === field[1] ? field[1] : ''

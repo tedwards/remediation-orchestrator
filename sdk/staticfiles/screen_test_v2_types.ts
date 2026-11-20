@@ -43,12 +43,28 @@ export type V2Overview = {
     artifacts: unknown[]
 }
 
+export type RawMetric = {
+    name: string
+    value: number | boolean | string
+    unit?: string
+    actual_vs_expected?: number
+    pass_criteria?: {
+        expected?: number
+        tolerance?: number
+        tolerance_type?: string
+        min?: number
+        max?: number
+        [key: string]: unknown
+    }
+}
+
 export type RawTest = {
     test_name: string
     // Statuses stay strings so unknown producer values can still be shown.
     status: string
     subtests?: RawTest[]
     per_host_results?: RawHostEntry[]
+    metrics?: RawMetric[]
     message?: string
     error?: { message?: string }
     // Rendered as recorded.
@@ -56,6 +72,7 @@ export type RawTest = {
 }
 
 export type RawHostEntry = {
+    metrics?: RawMetric[]
     hostname: string
     status: string
     message?: string
@@ -69,6 +86,7 @@ export type ResultsDocument = {
 }
 
 export type V2TestAnalysis = {
+    metric_outcomes: (boolean | null)[]
     test_name: string
     stored_status: string
     overridden: boolean

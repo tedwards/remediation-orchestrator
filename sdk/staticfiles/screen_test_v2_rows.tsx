@@ -61,14 +61,20 @@ function rowShows(row: ResultRow, filters: Filters): boolean {
     })
 }
 
+export type SearchOption = { value: string; label: string }
+
 // nve-combobox copies selected option text into its input. The empty option
 // keeps inserted options from becoming an implicit selection. Avoid rewriting
 // an unchanged selection while a user is typing a search.
-function useFilterSelection(value: string, options: string[]) {
+function useFilterSelection(value: string, options: SearchOption[]) {
     const select = useRef<HTMLSelectElement>(null)
     useLayoutEffect(
         function syncFilterSelection() {
-            const selected = options.includes(value) ? value : ''
+            const selected = options.some((option) => {
+                return option.value === value
+            })
+                ? value
+                : ''
             if (select.current!.value !== selected)
                 select.current!.value = selected
         },
@@ -77,24 +83,31 @@ function useFilterSelection(value: string, options: string[]) {
     return select
 }
 
-function SearchFilter({
+export function SearchFilter({
     label,
     testId,
     value,
     options,
     placeholder,
+    required = false,
     onValueChange,
 }: {
     label: string
     testId: string
     value: string
-    options: string[]
+    options: SearchOption[]
     placeholder: string
+    // A required choice keeps its selection when the search is cleared.
+    required?: boolean
     onValueChange: (value: string) => void
 }) {
     const select = useFilterSelection(value, options)
     const disabled = !options.length
     function changeFilter(event: ChangeEvent<HTMLSelectElement>): void {
+        if (required && !event.target.value) {
+            event.target.value = value
+            return
+        }
         onValueChange(event.target.value)
     }
     return (
@@ -108,8 +121,8 @@ function SearchFilter({
                 <option value="" disabled></option>
                 {options.map((option) => {
                     return (
-                        <option key={option} value={option}>
-                            {option}
+                        <option key={option.value} value={option.value}>
+                            {option.label}
                         </option>
                     )
                 })}
@@ -136,6 +149,12 @@ function ResultsLegend() {
             <span>{NO_RESULT} No recorded failing result</span>
         </span>
     )
+}
+
+function sortedOptions(values: Set<string>): SearchOption[] {
+    return [...values].sort().map((value) => {
+        return { value, label: value }
+    })
 }
 
 export function ResultsToolbar({
@@ -169,8 +188,8 @@ export function ResultsToolbar({
             update({ [key]: value })
         }
     }
-    const testOptions = [...tests].sort()
-    const nodeOptions = [...nodes].sort()
+    const testOptions = sortedOptions(tests)
+    const nodeOptions = sortedOptions(nodes)
     const statusOptions = [...statuses].sort()
     const showing = `Showing ${shown} of ${countLabel(total, 'result')}`
     return (

@@ -7,7 +7,7 @@ import './DataTable.css'
 
 // Consumers' initial pageSize must be a member of this list or the pager's
 // step selector will not reflect it.
-const PAGE_SIZE_OPTIONS: readonly number[] = [25, 50, 100, 250]
+export const PAGE_SIZE_OPTIONS: readonly number[] = [25, 50, 100, 250]
 
 export type Column<T> = {
     id: string
