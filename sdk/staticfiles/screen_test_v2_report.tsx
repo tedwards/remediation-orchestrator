@@ -434,7 +434,7 @@ function RejectedLinkNotice({ message }: { message: string }) {
 function ReportContent({ overview }: { overview: V2Overview }) {
     const { states, request, retry } = useSummaries(overview.sources)
     useRequestSummaries(overview.sources, request)
-    const view = useReportView(overview)
+    const { view, update } = useReportView(overview)
     // Source documents are listed with the run's artifacts.
     const fileCount = overview.sources.length + overview.artifacts.length
     const summaryNotices = overview.sources.map((summary) => {
@@ -453,7 +453,12 @@ function ReportContent({ overview }: { overview: V2Overview }) {
     const resultsContent = (
         <>
             {summaryNotices}
-            <ReportResults overview={overview} states={states} />
+            <ReportResults
+                overview={overview}
+                states={states}
+                view={view}
+                update={update}
+            />
         </>
     )
     return (
