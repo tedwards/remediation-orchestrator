@@ -157,6 +157,8 @@ go_library(
         "//modules/screentest/pipeline",
         "//modules/screentest/results",
         "//modules/screentest/results/parser",
+        "//modules/screentest/results/parser/v1:parser",
+        "//modules/screentest/results/parser/v2:parser",
         "//modules/screentest/sharedresultstore",
         "//modules/screentest/sniff",
         "//modules/screentest/testnames",
