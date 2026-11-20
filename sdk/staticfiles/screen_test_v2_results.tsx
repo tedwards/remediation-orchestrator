@@ -9,26 +9,20 @@ import {
     participants,
     phaseCards,
     phaseFailingHosts,
+    phaseTitle,
     phaseVerdict,
     producerStatus,
-    resultRows,
     slurmNotation,
     statusTone,
 } from './screen_test_v2_adapter'
 import type { PhaseCardData } from './screen_test_v2_adapter'
 import type { useSummaries } from './screen_test_v2_summaries'
-import {
-    DANGER_CODE,
-    PhaseTable,
-    ResultsToolbar,
-    selectionExcluded,
-} from './screen_test_v2_rows'
-import { noSelection } from './screen_test_v2_state'
+import { DANGER_CODE, PhaseTable, ResultsToolbar } from './screen_test_v2_rows'
 import type { ReportView, UpdateView } from './screen_test_v2_state'
 import type {
+    ResultRow,
     SummaryState,
     V2Overview,
-    V2Phase,
     V2Summary,
 } from './screen_test_v2_types'
 
@@ -107,11 +101,6 @@ function useRequestWhenNear(
         },
         [card, summaries, request]
     )
-}
-
-function phaseTitle(phase: V2Phase | null): string {
-    if (!phase) return 'Results without a recorded phase'
-    return phase.name || `Phase ${phase.number}`
 }
 
 function participantText(members: ReturnType<typeof participants>): string {
@@ -247,22 +236,6 @@ function useRequestLinkedSummary(
     )
 }
 
-// A link whose filters hide its selected record opens closed once its summary
-// loads. Replace keeps the link's history entry and rejection notice.
-function useNormalizeSelection(
-    rows: ReturnType<typeof resultRows>,
-    view: ReportView,
-    update: UpdateView
-): void {
-    useEffect(
-        function normalizeSelection() {
-            if (selectionExcluded(rows, view))
-                update(noSelection, { replace: true })
-        },
-        [rows, view, update]
-    )
-}
-
 function useAnnounceResultRows(states: SummaryLoader['states']): void {
     useEffect(
         function announceResultRows() {
@@ -274,11 +247,13 @@ function useAnnounceResultRows(states: SummaryLoader['states']): void {
 
 export function ReportResults({
     overview,
+    rows,
     summaryLoader,
     view,
     update,
 }: {
     overview: V2Overview
+    rows: ResultRow[]
     summaryLoader: SummaryLoader
     view: ReportView
     update: UpdateView
@@ -287,13 +262,6 @@ export function ReportResults({
     const cards = useMemo(() => {
         return phaseCards(overview)
     }, [overview])
-    const rows = useMemo(
-        function loadedResultRows() {
-            return resultRows(overview, summaryLoader.states)
-        },
-        [overview, summaryLoader.states]
-    )
-    useNormalizeSelection(rows, view, update)
     useAnnounceResultRows(summaryLoader.states)
     const rowsByPhase = new Map<string | null, typeof rows>()
     for (const row of rows) {

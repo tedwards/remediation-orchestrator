@@ -1,0 +1,475 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, RefObject } from 'react'
+import {
+    countLabel,
+    needsAttention,
+    nodeChoices,
+    phaseTitle,
+    pointerLabel,
+    resultRows,
+    slurmNotation,
+    statusTone,
+} from './screen_test_v2_adapter'
+import { ReportResults } from './screen_test_v2_results'
+import { selectionExcluded } from './screen_test_v2_rows'
+import type { useSummaries } from './screen_test_v2_summaries'
+import { isSelected, noSelection } from './screen_test_v2_state'
+import type { ReportView, UpdateView } from './screen_test_v2_state'
+import type {
+    NodeChoice,
+    RawTest,
+    ResultRow,
+    SummaryState,
+    LoadedSummary,
+    TestRecord,
+    V2Overview,
+} from './screen_test_v2_types'
+
+// Reserve room for the layout's page header, environment stripe and main
+// padding when sizing a drawer in the report's main scroller.
+const DRAWER_VIEWPORT_HEIGHT = 'calc(100dvh - 8rem)'
+
+type Selection = {
+    summary: LoadedSummary
+    row: ResultRow
+    record: TestRecord
+    view: ReportView
+    update: UpdateView
+    choice?: NodeChoice
+}
+
+function StatusBadge({ status }: { status: string }) {
+    return <nve-badge status={statusTone(status)}>{status}</nve-badge>
+}
+
+// The open row's action button. The grid row exposes selection only as a
+// custom state, and it is read before a close clears the selection.
+function openTrigger(list: RefObject<HTMLElement | null>): HTMLElement | null {
+    return (
+        list.current?.querySelector<HTMLElement>(
+            'nve-grid-row:state(selected) nve-button'
+        ) ?? null
+    )
+}
+
+// React commits before the grid re-renders its row, so focus waits for the row.
+async function returnFocus(trigger: HTMLElement | null): Promise<void> {
+    const row = trigger?.closest('nve-grid-row') as
+        (HTMLElement & { updateComplete?: Promise<unknown> }) | null
+    await row?.updateComplete
+    trigger?.focus()
+}
+
+function ScopeHeading({ row, record, choice }: Selection) {
+    if (choice) {
+        const kind =
+            choice.kind === 'node' ? 'Node result' : 'Pair / labeled context'
+        return (
+            <span nve-layout="row gap:sm align:vertical-center align:wrap">
+                <strong>{kind}</strong>
+                <code nve-text="code">{choice.entry.hostname}</code>
+                <StatusBadge status={choice.entry.status} />
+            </span>
+        )
+    }
+    const shared = !record.nodeEntries.length
+    const heading = shared ? 'Shared result' : 'Whole result'
+    const members =
+        slurmNotation(row.members[row.records.indexOf(record)]) ||
+        'Not recorded'
+    const contextCount = record.contextEntries.length
+    const sharedNote = contextCount
+        ? `Phase participants. ${countLabel(contextCount, 'pair / labeled context')} recorded.`
+        : 'Phase participants. No individual verdicts are recorded.'
+    return (
+        <span nve-layout="column gap:xs">
+            <strong>{heading}</strong>
+            <code nve-text="code">{members}</code>
+            {shared && sharedNote}
+        </span>
+    )
+}
+
+function ErrorObject({ error }: { error: RawTest['error'] }) {
+    if (!error)
+        return (
+            <span nve-text="body sm">
+                <strong>Recorded error object</strong> Not recorded
+            </span>
+        )
+    return (
+        <nve-accordion behavior-expand>
+            <nve-accordion-header data-testid="report-evidence-error">
+                Recorded error object
+            </nve-accordion-header>
+            <nve-accordion-content>
+                <nve-codeblock
+                    language="json"
+                    code={JSON.stringify(error, null, 2)}
+                />
+            </nve-accordion-content>
+        </nve-accordion>
+    )
+}
+
+function Evidence(selection: Selection) {
+    const { record, choice } = selection
+    const { test } = record
+    const { producer } = selection.summary.results
+    // A scoped entry shows only its own message, never the whole test's.
+    const message = choice
+        ? choice.entry.message
+        : (test.message ?? test.error?.message)
+    const status = choice?.entry.status ?? record.status
+    const messageHeading = needsAttention(status)
+        ? 'Recorded failure evidence'
+        : 'Recorded message'
+    const tags =
+        test.tags === undefined ? 'Not recorded' : JSON.stringify(test.tags)
+    const pointer = pointerLabel(choice?.scopePath ?? record.path)
+    const producerText = producer
+        ? ` · Producer ${producer.name} ${producer.version}`
+        : ''
+    return (
+        <div nve-layout="column gap:lg pad-y:sm pad-x:md">
+            <nve-card>
+                <nve-card-content>
+                    <div
+                        data-testid="report-evidence-decision"
+                        nve-layout="column gap:sm"
+                    >
+                        <ScopeHeading {...selection} />
+                        <strong>{messageHeading}</strong>
+                        <p nve-text="body" style={{ whiteSpace: 'pre-wrap' }}>
+                            {message ?? 'Not recorded'}
+                        </p>
+                    </div>
+                </nve-card-content>
+            </nve-card>
+            <span nve-text="body sm">
+                <strong>Recorded tags</strong> {tags}
+            </span>
+            <ErrorObject error={test.error} />
+            <span data-testid="report-evidence-source" nve-text="body sm">
+                <strong>Source</strong> summary #{record.summaryID} · {pointer}
+                {producerText}
+            </span>
+        </div>
+    )
+}
+
+function useDrawerClose(
+    panel: RefObject<HTMLElement | null>,
+    list: RefObject<HTMLElement | null>,
+    update: UpdateView
+): void {
+    useEffect(
+        function listenForClose() {
+            const current = panel.current
+            if (!current) throw new Error('Selected result panel is missing.')
+            const element: HTMLElement = current
+            function close(): void {
+                const trigger = openTrigger(list)
+                update(noSelection)
+                void returnFocus(trigger)
+            }
+            // Nested Elements such as the error object accordion dispatch
+            // bubbling close events, so only the panel's own close dismisses it.
+            function onPanelClose(event: Event): void {
+                if (event.target === element) close()
+            }
+            // Escape closes the drawer on keyup, not keydown. The results grid
+            // focuses its active cell on the Escape keyup, so closing on
+            // keydown would let that keyup take focus off the row.
+            function escape(event: KeyboardEvent): void {
+                if (event.key !== 'Escape' || event.defaultPrevented) return
+                // Focus in the drawer, on its row's action, or on an ancestor
+                // such as the body after a click on drawer text counts. A
+                // filter does not.
+                const focused = document.activeElement ?? document.body
+                if (
+                    !element.contains(focused) &&
+                    !focused.contains(element) &&
+                    !openTrigger(list)?.contains(focused)
+                )
+                    return
+                if (
+                    focused.closest('nve-select, nve-combobox, select') ||
+                    document.querySelector(':popover-open')
+                )
+                    return
+                close()
+            }
+            element.addEventListener('close', onPanelClose)
+            document.addEventListener('keyup', escape)
+            return function stopListening() {
+                element.removeEventListener('close', onPanelClose)
+                document.removeEventListener('keyup', escape)
+            }
+        },
+        [panel, list, update]
+    )
+}
+
+function ResultDrawer({
+    overview,
+    list,
+    ...selection
+}: Selection & {
+    overview: V2Overview
+    list: RefObject<HTMLElement | null>
+}) {
+    const { record, view, update } = selection
+    const panel = useRef<HTMLElement>(null)
+    useDrawerClose(panel, list, update)
+    const stored = overview.sources.find((summary) => {
+        return summary.summary_id === record.summaryID
+    })
+    const phase = overview.phases.find((item) => {
+        return item.key === stored?.phase_key
+    })
+    const phasePrefix = phase ? `${phaseTitle(phase)} · ` : ''
+    const position = selection.summary.records.indexOf(record) + 1
+    const expandLabel = view.expanded ? 'Back to results' : 'Expand evidence'
+    // nve-panel neither scrolls nor lets its body shrink, so a bounded panel
+    // scrolls its body instead.
+    const contentStyle: Record<string, string | number> | undefined =
+        view.expanded
+            ? undefined
+            : { flex: '1 1 0', minHeight: 0, overflow: 'auto' }
+    return (
+        <nve-panel
+            ref={panel}
+            expanded
+            closable
+            side="right"
+            style={{
+                height: '100%',
+                border: 'var(--nve-ref-border-width-md) solid var(--nve-ref-border-color-emphasis)',
+                borderRadius: 'var(--nve-ref-border-radius-md)',
+            }}
+        >
+            <nve-panel-header>
+                <div slot="title" nve-layout="column gap:xs">
+                    <span nve-text="body sm medium muted">Selected result</span>
+                    <h3 nve-text="heading sm">{record.test.test_name}</h3>
+                    <span nve-text="body sm muted">
+                        {phasePrefix}summary #{record.summaryID} · summary
+                        result {position}
+                    </span>
+                    <span nve-layout="row gap:sm align:vertical-center align:wrap">
+                        <StatusBadge status={record.status} />
+                        <nve-button
+                            container="inline"
+                            size="sm"
+                            onClick={function toggleExpanded() {
+                                update({ expanded: !view.expanded })
+                            }}
+                        >
+                            {expandLabel}
+                        </nve-button>
+                    </span>
+                </div>
+            </nve-panel-header>
+            {/* Another result opens with its evidence scrolled to the top. */}
+            <nve-panel-content
+                key={`${view.source} ${view.path}`}
+                style={contentStyle}
+            >
+                <Evidence {...selection} />
+            </nve-panel-content>
+        </nve-panel>
+    )
+}
+
+type SelectedResult = {
+    row: ResultRow
+    record: TestRecord
+    choice: NodeChoice | undefined
+    summary: LoadedSummary
+}
+
+// A selection the document lacks, or one the filters hide, closes. A newer
+// view queued first, such as a Need Attention jump, wins.
+function useSelectedResult(
+    rows: ResultRow[],
+    states: ReadonlyMap<number, SummaryState>,
+    view: ReportView,
+    update: UpdateView
+): SelectedResult | null {
+    const row = rows.find((item) => {
+        return item.records.some((record) => {
+            return isSelected(record, view)
+        })
+    })
+    const record = row?.records.find((item) => {
+        return isSelected(item, view)
+    })
+    const choice =
+        row && view.scope
+            ? nodeChoices(row).find((item) => {
+                  return (
+                      isSelected(item.record, view) &&
+                      item.scopePath === view.scope
+                  )
+              })
+            : undefined
+    const selectedState = states.get(view.source)
+    const missing =
+        selectedState?.kind === 'loaded' &&
+        (!record || (!!view.scope && !choice))
+    const excluded = row ? selectionExcluded([row], view) : false
+    useEffect(
+        function closeInvalidSelection() {
+            if (missing)
+                update(noSelection, {
+                    replace: true,
+                    rejection:
+                        'The selected result is not present in the recorded document.',
+                    basis: view,
+                })
+            else if (excluded)
+                update(noSelection, { replace: true, basis: view })
+        },
+        [missing, excluded, view, update]
+    )
+    if (!row || !record || missing || excluded) return null
+    if (selectedState?.kind !== 'loaded') return null
+    return { row, record, choice, summary: selectedState }
+}
+
+// Beside the list, the drawer may grow to the list's height before its body
+// scrolls. Stacked below the list, it stays one viewport tall (null).
+function useDrawerAllowance(
+    list: RefObject<HTMLElement | null>,
+    drawer: RefObject<HTMLElement | null>,
+    open: boolean,
+    expanded: boolean
+): number | null {
+    const [allowance, setAllowance] = useState<number | null>(null)
+    useEffect(
+        function observeListHeight() {
+            const results = list.current
+            const section = drawer.current
+            if (!results || !section) return undefined
+            const observer = new ResizeObserver(function measure() {
+                const beside =
+                    section.getBoundingClientRect().top <
+                    results.getBoundingClientRect().bottom - 1
+                setAllowance(beside ? results.offsetHeight : null)
+            })
+            observer.observe(results)
+            return function stopObserving() {
+                observer.disconnect()
+            }
+        },
+        [list, drawer, open, expanded]
+    )
+    return allowance
+}
+
+// A result opens with its header in view. Stacked below the list, or expanded
+// with the list hidden, the drawer scrolls to its top. Beside a long list the
+// drawer starts at the list's top once its allowance settles, so it scrolls
+// when that top is above the visible main.
+function useRevealDrawer(
+    list: RefObject<HTMLElement | null>,
+    drawer: RefObject<HTMLElement | null>,
+    view: ReportView,
+    open: boolean,
+    allowance: number | null
+): void {
+    useEffect(
+        function revealDrawer() {
+            const section = drawer.current
+            const results = list.current
+            const scroller = section?.closest('main')
+            if (!section || !results || !scroller) return
+            const top = section.getBoundingClientRect().top
+            if (
+                view.expanded ||
+                top >= results.getBoundingClientRect().bottom - 1 ||
+                top < scroller.getBoundingClientRect().top - 1
+            )
+                section.scrollIntoView({ block: 'start' })
+        },
+        [list, drawer, open, view.source, view.path, view.expanded, allowance]
+    )
+}
+
+function drawerStyle(
+    expanded: boolean,
+    allowance: number | null
+): CSSProperties | undefined {
+    if (expanded) return undefined
+    const height =
+        allowance === null
+            ? DRAWER_VIEWPORT_HEIGHT
+            : `max(${allowance}px, ${DRAWER_VIEWPORT_HEIGHT})`
+    return { position: 'sticky', top: 0, alignSelf: 'start', height }
+}
+
+export function ResultsWorkspace({
+    overview,
+    summaryLoader,
+    view,
+    update,
+}: {
+    overview: V2Overview
+    summaryLoader: ReturnType<typeof useSummaries>
+    view: ReportView
+    update: UpdateView
+}) {
+    const { states } = summaryLoader
+    const rows = useMemo(
+        function loadedResultRows() {
+            return resultRows(overview, states)
+        },
+        [overview, states]
+    )
+    const list = useRef<HTMLDivElement>(null)
+    const drawer = useRef<HTMLElement>(null)
+    const selected = useSelectedResult(rows, states, view, update)
+    const open = selected !== null
+    const allowance = useDrawerAllowance(list, drawer, open, view.expanded)
+    useRevealDrawer(list, drawer, view, open, allowance)
+    const listLayout = open ? 'span:12 @lg|span:7' : 'span:12'
+    const drawerLayout = view.expanded ? 'span:12' : 'span:12 @lg|span:5'
+    return (
+        <div nve-layout="grid gap:lg">
+            <div
+                ref={list}
+                hidden={open && view.expanded}
+                nve-layout={listLayout}
+                style={{ alignSelf: 'start' }}
+            >
+                <ReportResults
+                    overview={overview}
+                    rows={rows}
+                    summaryLoader={summaryLoader}
+                    view={view}
+                    update={update}
+                />
+            </div>
+            {selected && (
+                <section
+                    ref={drawer}
+                    aria-label="Selected result details"
+                    nve-layout={drawerLayout}
+                    style={drawerStyle(view.expanded, allowance)}
+                >
+                    <ResultDrawer
+                        overview={overview}
+                        list={list}
+                        {...selected}
+                        view={view}
+                        update={update}
+                    />
+                </section>
+            )}
+        </div>
+    )
+}

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
+    AttentionItem,
+    NodeChoice,
     RawTest,
     ResultRow,
     SummaryState,
@@ -282,6 +284,11 @@ function hasStoredAttention(summary: V2Summary): boolean {
     return !summary.overall_passed || summary.flagged_results.length > 0
 }
 
+export function phaseTitle(phase: V2Phase | null): string {
+    if (!phase) return 'Results without a recorded phase'
+    return phase.name || `Phase ${phase.number}`
+}
+
 export type PhaseCardData = { phase: V2Phase | null; summaries: V2Summary[] }
 
 export function phaseCards(overview: V2Overview): PhaseCardData[] {
@@ -547,4 +554,92 @@ export function failingHosts(record: TestRecord): string[] {
     for (const i of record.nodeEntries)
         if (needsAttention(entries[i].status)) hosts.push(entries[i].hostname)
     return hosts
+}
+
+// Each summary's result items come from its records once loaded, else its
+// stored attention positions. A summary whose read failed keeps its stored
+// attention positions and is also counted as unavailable. An unmatched summary
+// lists its document records but is unavailable too, because its stored
+// analysis cannot be trusted. Until every summary settles, the attention is not
+// yet complete.
+export function attentionItems(
+    overview: V2Overview,
+    summaries: ReadonlyMap<number, SummaryState>
+): {
+    items: AttentionItem[]
+    unavailable: number
+    settled: boolean
+    summaryNeedsAttention: boolean
+} {
+    const items: AttentionItem[] = []
+    let unavailable = 0
+    let settled = true
+    let summaryNeedsAttention = false
+    for (const summary of overview.sources) {
+        summaryNeedsAttention ||= hasStoredAttention(summary)
+        const state = summaries.get(summary.summary_id)
+        if (state?.kind !== 'loaded') {
+            const available = state?.kind !== 'error'
+            if (!available) unavailable++
+            else settled = false
+            for (const { position, test_name } of summary.flagged_results)
+                items.push({
+                    provenance: 'stored',
+                    summary,
+                    position,
+                    test_name,
+                    available,
+                })
+        } else {
+            if (!state.matched) unavailable++
+            const provenance = state.matched ? 'matched' : 'document'
+            for (const record of state.records)
+                if (needsAttention(record.status))
+                    items.push({ provenance, summary, record })
+        }
+    }
+    return { items, unavailable, settled, summaryNeedsAttention }
+}
+
+export function pointerLabel(path: string): string {
+    return path
+        .slice(1)
+        .replace(/\/(\d+)/g, '[$1]')
+        .replaceAll('/', '.')
+}
+
+// Every per-host entry of the row's records, in document order. A label with
+// an arrow is a directed pair, and any other label outside the environment is
+// a labeled context.
+export function nodeChoices(row: ResultRow): NodeChoice[] {
+    return row.records.flatMap((record) => {
+        const nodes = new Set(record.nodeEntries)
+        return (record.test.per_host_results ?? []).map(
+            (entry, i): NodeChoice => {
+                const isNode = nodes.has(i)
+                return {
+                    record,
+                    scopePath: `${record.path}/per_host_results/${i}`,
+                    entry,
+                    kind: isNode
+                        ? 'node'
+                        : entry.hostname.includes('→')
+                          ? 'pair'
+                          : 'context',
+                }
+            }
+        )
+    })
+}
+
+// A record opens on its first failing node entry, else its only per-host
+// entry, else the whole result (null).
+export function defaultScope(record: TestRecord): string | null {
+    const entries = record.test.per_host_results ?? []
+    const failing = record.nodeEntries.find((i) => {
+        return needsAttention(entries[i].status)
+    })
+    if (failing !== undefined)
+        return `${record.path}/per_host_results/${failing}`
+    return entries.length === 1 ? `${record.path}/per_host_results/0` : null
 }

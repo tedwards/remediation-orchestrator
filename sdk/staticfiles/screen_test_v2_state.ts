@@ -4,6 +4,7 @@
 import { useCallback, useRef } from 'react'
 import { useUrlSyncedState } from './components/useUrlSyncedState'
 import { decodeFragment } from './fragment_target'
+import { defaultScope } from './screen_test_v2_adapter'
 import type { TestRecord, V2Overview, V2Phase } from './screen_test_v2_types'
 
 // A choice lists its default first.
@@ -159,10 +160,12 @@ function reportURL(url: URL, view: ReportView): URL {
 }
 
 // Updates the listed view fields, keeping the rest. replace marks a fix the
-// page makes itself, preserving its history entry and any link notice.
+// page makes itself, preserving its history entry and any link notice, or
+// showing its own rejection instead. A fix computed from basis is skipped once
+// a newer view has been queued.
 export type UpdateView = (
     changes: Partial<Omit<ReportView, 'replace' | 'rejection'>>,
-    options?: { replace?: boolean }
+    options?: { replace: true; rejection?: string; basis?: ReportView }
 ) => void
 
 // Opening a link drops an empty value or a default such as page 1, so the
@@ -191,8 +194,15 @@ export function useReportView(overview: V2Overview): {
     const update = useCallback<UpdateView>(
         function update(changes, options) {
             setView(function mergeView(previous) {
+                if (options?.basis && options.basis !== previous)
+                    return previous
                 if (options?.replace)
-                    return { ...previous, ...changes, replace: true }
+                    return {
+                        ...previous,
+                        ...changes,
+                        replace: true,
+                        rejection: options.rejection ?? previous.rejection,
+                    }
                 return {
                     ...previous,
                     ...changes,
@@ -207,18 +217,23 @@ export function useReportView(overview: V2Overview): {
     return { view, update }
 }
 
-// Selects a result's whole record with its recorded generation, so a copied
-// link opens the same result. Expanded mode stays as it is.
+// Selects a result with its recorded generation and default scope, so a copied
+// link opens the same evidence. Expanded mode stays as it is.
 export function selectResult(record: TestRecord): Partial<ReportView> {
     return {
         source: record.summaryID,
         updated: record.updated,
         path: record.path,
-        scope: '',
+        scope: defaultScope(record) ?? '',
         reasoning: false,
         metric_query: '',
         metric_page: 1,
     }
+}
+
+// An explicit jump clears the filters so the selected result shows.
+export function jumpToResult(record: TestRecord): Partial<ReportView> {
+    return { ...selectResult(record), test: '', node: '', status: '' }
 }
 
 // The view's generation was checked against the overview when it was read.

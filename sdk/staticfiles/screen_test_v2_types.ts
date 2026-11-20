@@ -28,8 +28,7 @@ export type V2Summary = {
     passed_tests: number
     // Null when the summary's node group is unknown, so its hosts are missing.
     group_key: string | null
-    // Only the count is read here.
-    flagged_results: unknown[]
+    flagged_results: { position: number; test_name: string }[]
 }
 
 export type V2Overview = {
@@ -50,14 +49,23 @@ export type RawTest = {
     status: string
     subtests?: RawTest[]
     per_host_results?: RawHostEntry[]
+    message?: string
+    error?: { message?: string }
+    // Rendered as recorded.
+    tags?: unknown
 }
 
-export type RawHostEntry = { hostname: string; status: string }
+export type RawHostEntry = {
+    hostname: string
+    status: string
+    message?: string
+}
 
 export type ResultsDocument = {
     environment: { hosts: { hostname: string }[] }
     result_summary: { overall_status: string; bad_nodes?: string[] }
     results: { tests: RawTest[]; host_results?: RawHostEntry[] }
+    producer?: { name: string; version: string }
 }
 
 export type V2TestAnalysis = {
@@ -111,3 +119,29 @@ export type SummaryState =
       }
 
 export type LoadedSummary = Extract<SummaryState, { kind: 'loaded' }>
+
+// A stored item comes from the overview while its summary is not loaded. A
+// loaded item is matched to stored results, or comes from an unmatched
+// document.
+export type AttentionItem =
+    | {
+          provenance: 'stored'
+          summary: V2Summary
+          position: number
+          test_name: string
+          available: boolean
+      }
+    | {
+          provenance: 'matched' | 'document'
+          summary: V2Summary
+          record: TestRecord
+      }
+
+// One per-host entry of a result, identified by its document pointer, because
+// labels repeat inside one test.
+export type NodeChoice = {
+    record: TestRecord
+    scopePath: string
+    entry: RawHostEntry
+    kind: 'node' | 'pair' | 'context'
+}

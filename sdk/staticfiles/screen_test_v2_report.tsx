@@ -10,14 +10,12 @@ import { announceContentLoaded } from './fragment_target_page'
 import { countLabel, headerFacts } from './screen_test_v2_adapter'
 import type { HeaderFacts, Verdict } from './screen_test_v2_adapter'
 import { readOverview } from './screen_test_v2_api'
-import { ReportResults } from './screen_test_v2_results'
+import { NeedAttention } from './screen_test_v2_attention'
+import { ResultsWorkspace } from './screen_test_v2_drawer'
 import { SummaryNotice, useSummaries } from './screen_test_v2_summaries'
 import { followLegacyLink, useReportView } from './screen_test_v2_state'
-import type {
-    ReportBootstrap,
-    SummaryState,
-    V2Overview,
-} from './screen_test_v2_types'
+import type { ReportView, UpdateView } from './screen_test_v2_state'
+import type { ReportBootstrap, V2Overview } from './screen_test_v2_types'
 
 const SECTIONS = [
     { id: 'results', title: 'Results' },
@@ -83,10 +81,37 @@ function CopyLinkButton() {
             tooltipTrigger: event.currentTarget,
         })
     }
-    return createPortal(
+    return (
         <nve-button size="sm" container="flat" onClick={copy}>
             Copy report link
-        </nve-button>,
+        </nve-button>
+    )
+}
+
+type SummaryLoader = ReturnType<typeof useSummaries>
+
+function PageActions({
+    overview,
+    summaryLoader,
+    view,
+    update,
+}: {
+    overview: V2Overview
+    summaryLoader: SummaryLoader
+    view: ReportView
+    update: UpdateView
+}) {
+    return createPortal(
+        <div nve-layout="row gap:sm align:vertical-center">
+            <NeedAttention
+                overview={overview}
+                summaries={summaryLoader.states}
+                request={summaryLoader.request}
+                update={update}
+                view={view}
+            />
+            <CopyLinkButton />
+        </div>,
         requireElement('report-page-actions')
     )
 }
@@ -172,12 +197,16 @@ function AttentionFact({ facts }: { facts: HeaderFacts }) {
 
 function ReportHeader({
     overview,
-    states,
+    summaryLoader,
+    view,
+    update,
 }: {
     overview: V2Overview
-    states: ReadonlyMap<number, SummaryState>
+    summaryLoader: SummaryLoader
+    view: ReportView
+    update: UpdateView
 }) {
-    const facts = headerFacts(overview, states)
+    const facts = headerFacts(overview, summaryLoader.states)
     const resultsText = facts.summaryCount
         ? `${facts.passed} / ${facts.total} passed`
         : 'No results recorded'
@@ -186,7 +215,12 @@ function ReportHeader({
     return (
         <>
             <VerdictBadge verdict={facts.verdict} />
-            <CopyLinkButton />
+            <PageActions
+                overview={overview}
+                summaryLoader={summaryLoader}
+                view={view}
+                update={update}
+            />
             <nve-card data-testid="report-summary-card">
                 <nve-card-content>
                     <div nve-layout="column gap:lg">
@@ -379,8 +413,16 @@ function focusResults(): void {
 }
 
 // nve-alert's close button only dispatches close, so the page removes the
-// alert itself.
-function LinkNotice({ message, testId }: { message: string; testId: string }) {
+// alert itself and tells its owner.
+function LinkNotice({
+    message,
+    testId,
+    onClose,
+}: {
+    message: string
+    testId: string
+    onClose?: () => void
+}) {
     const [closed, setClosed] = useState(false)
     if (closed) return null
     return (
@@ -390,6 +432,7 @@ function LinkNotice({ message, testId }: { message: string; testId: string }) {
             data-testid={testId}
             onclose={function hideNotice() {
                 setClosed(true)
+                onClose?.()
             }}
         >
             {message}
@@ -425,7 +468,7 @@ function ReportContent({
     const resultsContent = (
         <>
             {summaryNotices}
-            <ReportResults
+            <ResultsWorkspace
                 overview={overview}
                 summaryLoader={summaryLoader}
                 view={view}
@@ -435,7 +478,12 @@ function ReportContent({
     )
     return (
         <div nve-layout="column gap:lg">
-            <ReportHeader overview={overview} states={states} />
+            <ReportHeader
+                overview={overview}
+                summaryLoader={summaryLoader}
+                view={view}
+                update={update}
+            />
             {linkNotice && (
                 <LinkNotice
                     key={linkNotice}
@@ -448,6 +496,9 @@ function ReportContent({
                     key={view.rejection}
                     message={view.rejection}
                     testId="report-link-rejected"
+                    onClose={function clearRejection() {
+                        update({}, { replace: true, rejection: '' })
+                    }}
                 />
             )}
             <ReportSections
