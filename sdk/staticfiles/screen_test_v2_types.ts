@@ -8,9 +8,19 @@ export type ReportBootstrap = { workflow_id: string; run_id: string }
 
 export type V2Group = { hostnames: string[] }
 
+export type V2Phase = {
+    // An htmlutil.AnchorID, so it is also the phase card's id.
+    key: string
+    name: string
+    number: number
+    groups: V2Group[]
+}
+
 export type V2Summary = {
     summary_id: number
     updated_at: string
+    phase_key: string | null
+    test_type: string
     schema_version: string
     overall_passed: boolean
     // Stored effective counts, subtests included as the writer counts them.
@@ -28,7 +38,7 @@ export type V2Overview = {
     status: string
     started_at: string | null
     warnings: string[]
-    phases: { groups: V2Group[] }[]
+    phases: V2Phase[]
     sources: V2Summary[]
     // Only the count is read here.
     artifacts: unknown[]
@@ -42,6 +52,7 @@ export type RawTest = {
 }
 
 export type ResultsDocument = {
+    result_summary: { overall_status: string }
     results: { tests: RawTest[] }
 }
 

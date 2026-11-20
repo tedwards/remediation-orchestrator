@@ -7,14 +7,12 @@ import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { useAbortableFetch } from './components/useAbortableFetch'
 import { announceContentLoaded } from './fragment_target_page'
-import { headerFacts } from './screen_test_v2_adapter'
+import { countLabel, headerFacts } from './screen_test_v2_adapter'
 import type { HeaderFacts, Verdict } from './screen_test_v2_adapter'
 import { readOverview } from './screen_test_v2_api'
-import {
-    SummaryNotice,
-    useRequestSummaries,
-    useSummaries,
-} from './screen_test_v2_summaries'
+import { ReportResults } from './screen_test_v2_results'
+import { SummaryNotice, useSummaries } from './screen_test_v2_summaries'
+import { followLegacyLink, useReportView } from './screen_test_v2_state'
 import type {
     ReportBootstrap,
     SummaryState,
@@ -31,10 +29,6 @@ function requireElement(id: string): HTMLElement {
     const element = document.getElementById(id)
     if (!element) throw new Error(`Report template is missing #${id}.`)
     return element
-}
-
-function countLabel(count: number, noun: string): string {
-    return `${count} ${window.maestro.pluralize(noun, count)}`
 }
 
 function nodesFact(facts: HeaderFacts): { value: string; note?: string } {
@@ -156,6 +150,12 @@ function attentionNote(facts: HeaderFacts): string {
     return parts.join(' · ')
 }
 
+function phaseNote(facts: HeaderFacts): string {
+    const count = facts.phasesNeedingAttention
+    const note = `${count} ${count === 1 ? 'needs' : 'need'} attention`
+    return facts.partialPhases ? `${note} (partial)` : note
+}
+
 function AttentionFact({ facts }: { facts: HeaderFacts }) {
     if (facts.summaryCount === 0) return null
     const value = attentionValue(facts)
@@ -182,6 +182,7 @@ function ReportHeader({
         ? `${facts.passed} / ${facts.total} passed`
         : 'No results recorded'
     const nodeFact = nodesFact(facts)
+    const phaseNoteText = phaseNote(facts)
     return (
         <>
             <VerdictBadge verdict={facts.verdict} />
@@ -217,7 +218,7 @@ function ReportHeader({
                                     overview.phases.length,
                                     'phase'
                                 )}
-                                note={countLabel(facts.summaryCount, 'summary')}
+                                note={phaseNoteText}
                             />
                             <SummaryFact
                                 testId="report-summary-nodes"
@@ -294,7 +295,7 @@ function ReportSections({
 type OverviewState =
     | { kind: 'loading' }
     | { kind: 'error'; message: string }
-    | { kind: 'data'; overview: V2Overview }
+    | { kind: 'data'; overview: V2Overview; linkNotice: string | null }
 
 function useOverview(boot: ReportBootstrap): {
     state: OverviewState
@@ -311,7 +312,8 @@ function useOverview(boot: ReportBootstrap): {
                 },
                 {
                     onData: function onData(overview) {
-                        setState({ kind: 'data', overview })
+                        const linkNotice = followLegacyLink(overview)
+                        setState({ kind: 'data', overview, linkNotice })
                     },
                     onError: function onError(message) {
                         setState({ kind: 'error', message })
@@ -376,9 +378,35 @@ function focusResults(): void {
     requireElement('results-heading').focus()
 }
 
-function ReportContent({ overview }: { overview: V2Overview }) {
-    const { states, request, retry } = useSummaries(overview.sources)
-    useRequestSummaries(overview.sources, request)
+// nve-alert's close button only dispatches close, so the page removes the
+// alert itself.
+function LinkNotice({ message, testId }: { message: string; testId: string }) {
+    const [closed, setClosed] = useState(false)
+    if (closed) return null
+    return (
+        <nve-alert
+            status="warning"
+            closable
+            data-testid={testId}
+            onclose={function hideNotice() {
+                setClosed(true)
+            }}
+        >
+            {message}
+        </nve-alert>
+    )
+}
+
+function ReportContent({
+    overview,
+    linkNotice,
+}: {
+    overview: V2Overview
+    linkNotice: string | null
+}) {
+    const summaryLoader = useSummaries(overview.sources)
+    const { states, retry } = summaryLoader
+    const view = useReportView(overview)
     // Source documents are listed with the run's artifacts.
     const fileCount = overview.sources.length + overview.artifacts.length
     const summaryNotices = overview.sources.map((summary) => {
@@ -394,12 +422,36 @@ function ReportContent({ overview }: { overview: V2Overview }) {
             />
         )
     })
+    const resultsContent = (
+        <>
+            {summaryNotices}
+            <ReportResults
+                overview={overview}
+                summaryLoader={summaryLoader}
+                view={view}
+            />
+        </>
+    )
     return (
         <div nve-layout="column gap:lg">
             <ReportHeader overview={overview} states={states} />
+            {linkNotice && (
+                <LinkNotice
+                    key={linkNotice}
+                    message={linkNotice}
+                    testId="report-link-notice"
+                />
+            )}
+            {view.rejection && (
+                <LinkNotice
+                    key={view.rejection}
+                    message={view.rejection}
+                    testId="report-link-rejected"
+                />
+            )}
             <ReportSections
                 fileCount={fileCount}
-                resultsContent={summaryNotices}
+                resultsContent={resultsContent}
             />
         </div>
     )
@@ -411,7 +463,12 @@ function ReportPage({ boot }: { boot: ReportBootstrap }) {
     if (state.kind === 'loading') return <LoadingNotice />
     if (state.kind === 'error')
         return <OverviewError message={state.message} onRetry={retry} />
-    return <ReportContent overview={state.overview} />
+    return (
+        <ReportContent
+            overview={state.overview}
+            linkNotice={state.linkNotice}
+        />
+    )
 }
 
 const bootstrap = requireElement('screen-test-report-bootstrap').textContent

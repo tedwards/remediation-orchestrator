@@ -1,0 +1,254 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { useRef } from 'react'
+import { useUrlSyncedState } from './components/useUrlSyncedState'
+import { decodeFragment } from './fragment_target'
+import type { V2Overview, V2Phase } from './screen_test_v2_types'
+
+// A choice lists its default first.
+type Field = 'text' | 'flag' | 'page' | 'id' | readonly [string, string]
+
+const FIELDS = {
+    test: 'text',
+    node: 'text',
+    status: 'text',
+    // The summary ID (shared as source), generation and test pointer are one
+    // shareable selection.
+    source: 'id',
+    updated: 'text',
+    path: 'text',
+    // A per-host entry pointer under path. Empty means the whole result.
+    scope: 'text',
+    nodes: ['attention', 'all'],
+    expanded: 'flag',
+    reasoning: 'flag',
+    metric_query: 'text',
+    metric_mode: ['criteria', 'all'],
+    metric_page: 'page',
+    artifact: 'text',
+    configuration: 'flag',
+    settings: 'flag',
+} as const satisfies Record<string, Field>
+
+type Decoded<F extends Field> = F extends 'text'
+    ? string
+    : F extends 'flag'
+      ? boolean
+      : F extends 'page' | 'id'
+        ? number
+        : F[number]
+
+export type ReportView = {
+    -readonly [K in keyof typeof FIELDS]: Decoded<(typeof FIELDS)[K]>
+} & { rejection?: string }
+
+const TEST_POINTER =
+    /^\/results\/tests\/(0|[1-9]\d*)(\/subtests\/(0|[1-9]\d*))*$/
+const HOST_ENTRY = /^\/per_host_results\/(0|[1-9]\d*)$/
+
+function isPositiveSafeInteger(value: string): boolean {
+    return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))
+}
+
+function isValidValue(field: Field, value: string): boolean {
+    if (value === '') return true
+    if (field === 'text') return value.length <= 4096
+    if (field === 'flag') return value === '0' || value === '1'
+    if (field === 'page' || field === 'id') return isPositiveSafeInteger(value)
+    return field.includes(value)
+}
+
+function decode(field: Field, value: string): string | boolean | number {
+    if (field === 'text') return value
+    if (field === 'flag') return value === '1'
+    if (field === 'page') return Number(value || 1)
+    if (field === 'id') return Number(value || 0)
+    return value || field[0]
+}
+
+function encode(field: Field, value: string | boolean | number): string {
+    if (field === 'flag') return value ? '1' : ''
+    if (field === 'page') return value === 1 ? '' : String(value)
+    if (field === 'id') return value === 0 ? '' : String(value)
+    if (field === 'text') return String(value)
+    return value === field[1] ? field[1] : ''
+}
+
+// Rejected selection fields cannot activate a different result. Other valid
+// view fields survive, so a stale link still opens a usable report.
+function clearSelection(view: ReportView, ...messages: string[]): ReportView {
+    return {
+        ...view,
+        source: 0,
+        updated: '',
+        path: '',
+        scope: '',
+        expanded: false,
+        reasoning: false,
+        rejection: messages.filter(Boolean).join(' '),
+    }
+}
+
+function readReportView(url: URL, overview: V2Overview): ReportView {
+    const rejectedKeys = new Set<string>()
+    const decoded: Record<string, string | boolean | number> = {}
+    for (const [key, field] of Object.entries(FIELDS)) {
+        const values = url.searchParams.getAll(`report_${key}`)
+        const value = values[0] ?? ''
+        const valid = values.length <= 1 && isValidValue(field, value)
+        if (!valid) rejectedKeys.add(key)
+        decoded[key] = decode(field, valid ? value : '')
+    }
+    const view = decoded as Omit<ReportView, 'rejection'>
+    if (view.path && !TEST_POINTER.test(view.path)) rejectedKeys.add('path')
+    const underPath = view.path !== '' && view.scope.startsWith(view.path)
+    const entry = view.scope.slice(view.path.length)
+    if (view.scope && !(underPath && HOST_ENTRY.test(entry)))
+        rejectedKeys.add('scope')
+    if (!!view.source !== !!view.path || !!view.source !== !!view.updated)
+        rejectedKeys.add('selection')
+    if (!view.source && (view.expanded || view.reasoning))
+        rejectedKeys.add('selection')
+    // An artifact pointer is s<summary ID> for a source document or
+    // a<artifact ID> for an execution artifact.
+    if (
+        view.artifact &&
+        (!/^[as]/.test(view.artifact) ||
+            !isPositiveSafeInteger(view.artifact.slice(1)))
+    ) {
+        rejectedKeys.add('artifact')
+        view.artifact = ''
+    }
+    const rejected = rejectedKeys.size
+        ? `Invalid report link (${[...rejectedKeys].join(', ')}).`
+        : ''
+    const selectionRejected = [
+        'source',
+        'updated',
+        'path',
+        'scope',
+        'selection',
+    ].some((key) => {
+        return rejectedKeys.has(key)
+    })
+    if (selectionRejected) return clearSelection(view, rejected)
+    if (view.source) {
+        const summary = overview.sources.find((candidate) => {
+            return candidate.summary_id === view.source
+        })
+        if (!summary)
+            return clearSelection(
+                view,
+                'The shared result is no longer part of this execution.',
+                rejected
+            )
+        if (summary.updated_at !== view.updated)
+            return clearSelection(
+                view,
+                'The results were recorded again after this link was made.',
+                rejected
+            )
+    }
+    return rejected ? { ...view, rejection: rejected } : view
+}
+
+function reportURL(url: URL, view: ReportView): URL {
+    const next = new URL(url)
+    for (const [key, field] of Object.entries(FIELDS)) {
+        const value = encode(field, view[key as keyof typeof FIELDS])
+        if (value) next.searchParams.set(`report_${key}`, value)
+        else next.searchParams.delete(`report_${key}`)
+    }
+    return next
+}
+
+// Opening a link drops an empty value or a default such as page 1, so the
+// history entry is replaced. The rewritten URL no longer holds the rejected
+// fields, so a later read, such as a fragment navigation, keeps the rejection.
+export function useReportView(overview: V2Overview): ReportView {
+    const rejection = useRef<string | undefined>(undefined)
+    const [view] = useUrlSyncedState(
+        function readURL() {
+            const next = readReportView(new URL(window.location.href), overview)
+            return { ...next, rejection: next.rejection ?? rejection.current }
+        },
+        function replaceURL(next: ReportView) {
+            const current = new URL(window.location.href)
+            const url = reportURL(current, next)
+            if (url.href !== current.href)
+                window.history.replaceState(null, '', url)
+        }
+    )
+    rejection.current = view.rejection
+    return view
+}
+
+// The status page links a phase as #section-<name>, or #section-phase-<number>
+// when the phase has no name.
+function legacyAnchor(phase: V2Phase): string {
+    return phase.name
+        ? `section-${phase.name}`
+        : `section-phase-${phase.number}`
+}
+
+function legacyLink(
+    current: URL,
+    overview: V2Overview
+): { url: URL; notice: string | null } {
+    const url = new URL(current)
+    const testName = url.searchParams.get('testName')
+    const testType = url.searchParams.get('testType')
+    url.searchParams.delete('testName')
+    url.searchParams.delete('testType')
+    const currentTests = url.searchParams.getAll('report_test')
+    const hasCurrentTest =
+        currentTests.length === 1 &&
+        currentTests[0] !== '' &&
+        isValidValue('text', currentTests[0])
+    if (testName && !hasCurrentTest)
+        url.searchParams.set('report_test', testName)
+    const fragment = decodeFragment(url.hash)
+    let subject: string
+    let matches: V2Phase[]
+    if (fragment?.startsWith('section-')) {
+        subject = 'The phase from the link'
+        matches = overview.phases.filter((phase) => {
+            return legacyAnchor(phase) === fragment
+        })
+    } else if (testType && fragment === null) {
+        subject = 'The test type from the link'
+        matches = overview.phases.filter((phase) => {
+            return overview.sources.some((summary) => {
+                return (
+                    summary.phase_key === phase.key &&
+                    summary.test_type === testType.toUpperCase()
+                )
+            })
+        })
+    } else return { url, notice: null }
+    if (matches.length === 1) {
+        url.hash = matches[0].key
+        return { url, notice: null }
+    }
+    url.hash = ''
+    const reason = matches.length
+        ? `matches ${matches.length} phases`
+        : 'does not match a phase in this execution'
+    return {
+        url,
+        notice: `${subject} ${reason}. The report opens without it.`,
+    }
+}
+
+// The native fragment follower captures its original target. A mapped legacy
+// link must navigate to its new fragment to change that target.
+export function followLegacyLink(overview: V2Overview): string | null {
+    const current = new URL(window.location.href)
+    const { url, notice } = legacyLink(current, overview)
+    const target = url.hash
+    if (target) url.hash = current.hash
+    window.history.replaceState(null, '', url)
+    if (target && target !== current.hash) window.location.replace(target)
+    return notice
+}

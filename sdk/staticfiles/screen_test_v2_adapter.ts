@@ -10,6 +10,8 @@ import type {
     TestRecord,
     V2Group,
     V2Overview,
+    V2Phase,
+    V2Summary,
 } from './screen_test_v2_types'
 
 export type Verdict = {
@@ -17,7 +19,12 @@ export type Verdict = {
     text: string
 }
 
-function participants(groups: V2Group[]): {
+// A group without hostnames, or a summary without a group, makes the hosts a
+// floor.
+export function participants(
+    groups: V2Group[],
+    summaries: V2Summary[]
+): {
     hosts: string[]
     partial: boolean
 } {
@@ -29,9 +36,13 @@ function participants(groups: V2Group[]): {
                 })
             ),
         ],
-        partial: groups.some((group) => {
-            return !group.hostnames.length
-        }),
+        partial:
+            groups.some((group) => {
+                return !group.hostnames.length
+            }) ||
+            summaries.some((summary) => {
+                return summary.group_key === null
+            }),
     }
 }
 
@@ -52,12 +63,13 @@ function reportVerdict(
     return { status: 'unknown', text: 'RESULTS NOT LOADED' }
 }
 
-const ATTENTION_ORDER = ['FAIL', 'ERROR', 'TIMEOUT', 'ABORTED']
+const FAILED_STATUSES = ['FAIL', 'ERROR', 'TIMEOUT', 'ABORTED']
+const SETTLED_STATUSES = ['SKIPPED', 'PASS']
 
 // Every value except PASS and SKIPPED needs attention, so a status this page
 // does not know is never hidden.
 function needsAttention(status: string): boolean {
-    return status !== 'PASS' && status !== 'SKIPPED'
+    return !SETTLED_STATUSES.includes(status)
 }
 
 // Stored analysis uses pre-order, so association must keep the same order.
@@ -111,6 +123,9 @@ export type HeaderFacts = {
     loaded: number
     unavailable: number
     unmatched: number
+    phasesNeedingAttention: number
+    // True while some phase verdict is not yet the producer's.
+    partialPhases: boolean
 }
 
 export function headerFacts(
@@ -132,8 +147,7 @@ export function headerFacts(
     for (const summary of overview.sources) {
         facts.passed += summary.passed_tests
         facts.total += summary.total_tests
-        recordedAttention ||=
-            !summary.overall_passed || summary.flagged_results.length > 0
+        recordedAttention ||= hasStoredAttention(summary)
         schemas.add(summary.schema_version)
         const state = states.get(summary.summary_id)
         if (state?.kind !== 'loaded' || !state.matched) {
@@ -150,7 +164,7 @@ export function headerFacts(
         }
     }
     const effectiveAttention = [...counts].sort(([a], [b]) => {
-        const order = rank(a) - rank(b)
+        const order = statusRank(a) - statusRank(b)
         if (order !== 0) return order
         if (a < b) return -1
         return a > b ? 1 : 0
@@ -165,9 +179,15 @@ export function headerFacts(
     const members = participants(
         overview.phases.flatMap((phase) => {
             return phase.groups
-        })
+        }),
+        overview.sources
     )
     const pending = ['NOT_STARTED', 'RUNNING'].includes(overview.status)
+    const outcomes = phaseCards(overview).flatMap(({ phase, summaries }) => {
+        if (!phase) return []
+        const outcome = phaseVerdict(summaries, states)
+        return outcome ? [outcome] : []
+    })
     return {
         ...facts,
         recordedAttention,
@@ -175,9 +195,6 @@ export function headerFacts(
         nodeCount: members.hosts.length || null,
         partialNodes:
             members.partial ||
-            overview.sources.some((summary) => {
-                return summary.group_key === null
-            }) ||
             (!pending &&
                 overview.phases.some((phase) => {
                     return phase.groups.length === 0
@@ -185,10 +202,144 @@ export function headerFacts(
         schemas: [...schemas].sort(),
         verdict,
         effectiveAttention,
+        phasesNeedingAttention: outcomes.filter((outcome) => {
+            return outcome.attention
+        }).length,
+        partialPhases: outcomes.some((outcome) => {
+            return (
+                outcome.label === 'Loading verdict' ||
+                outcome.label === 'Stored verdict'
+            )
+        }),
     }
 }
 
-function rank(status: string): number {
-    const i = ATTENTION_ORDER.indexOf(status)
-    return i < 0 ? ATTENTION_ORDER.length : i
+export function countLabel(count: number, noun: string): string {
+    return `${count} ${window.maestro.pluralize(noun, count)}`
+}
+
+export function statusTone(
+    status: string
+): 'finished' | 'failed' | 'ignored' | 'unknown' {
+    if (status === 'PASS') return 'finished'
+    if (status === 'SKIPPED') return 'ignored'
+    return FAILED_STATUSES.includes(status) ? 'failed' : 'unknown'
+}
+
+// Worst first: the failed statuses in order, then any other recorded value,
+// then the settled ones.
+function statusRank(status: string): number {
+    const failed = FAILED_STATUSES.indexOf(status)
+    if (failed >= 0) return failed
+    const settled = SETTLED_STATUSES.indexOf(status)
+    if (settled >= 0) return FAILED_STATUSES.length + 1 + settled
+    return FAILED_STATUSES.length
+}
+
+function hasStoredAttention(summary: V2Summary): boolean {
+    return !summary.overall_passed || summary.flagged_results.length > 0
+}
+
+export type PhaseCardData = { phase: V2Phase | null; summaries: V2Summary[] }
+
+export function phaseCards(overview: V2Overview): PhaseCardData[] {
+    const cards: PhaseCardData[] = overview.phases.map((phase) => {
+        const summaries = overview.sources.filter((summary) => {
+            return summary.phase_key === phase.key
+        })
+        return { phase, summaries }
+    })
+    const unassigned = overview.sources.filter((summary) => {
+        return summary.phase_key === null
+    })
+    if (unassigned.length) cards.push({ phase: null, summaries: unassigned })
+    return cards
+}
+
+export function producerStatus(state: SummaryState | undefined): string | null {
+    if (state?.kind !== 'loaded') return null
+    return state.results.result_summary.overall_status
+}
+
+// An override changes the stored summary, never the producer's results.
+function isResolvedByOverride(
+    summary: V2Summary,
+    state: SummaryState | undefined
+): boolean {
+    if (state?.kind !== 'loaded' || !state.matched) return false
+    const { records } = state
+    return (
+        summary.overall_passed &&
+        records.some(({ analysis }) => {
+            return analysis?.overridden && analysis.stored_status === 'PASSED'
+        }) &&
+        !records.some(({ status }) => {
+            return needsAttention(status)
+        })
+    )
+}
+
+// Stored rows cannot tell FAIL from ERROR or prove a pass, so the stored
+// verdict stands in, under its own label, until every summary has loaded.
+export function phaseVerdict(
+    summaries: V2Summary[],
+    states: ReadonlyMap<number, SummaryState>
+): {
+    label:
+        | 'Producer verdict'
+        | 'Producer verdict · overridden'
+        | 'Loading verdict'
+        | 'Stored verdict'
+    text: string
+    tone: ReturnType<typeof statusTone> | 'danger'
+    attention: boolean
+} | null {
+    if (!summaries.length) return null
+    const statuses = summaries
+        .map((summary) => {
+            return producerStatus(states.get(summary.summary_id))
+        })
+        .filter((status) => {
+            return status !== null
+        })
+    if (statuses.length === summaries.length) {
+        const worst = statuses.toSorted((a, b) => {
+            return statusRank(a) - statusRank(b)
+        })[0]
+        const resolved =
+            needsAttention(worst) &&
+            summaries.every((summary) => {
+                const state = states.get(summary.summary_id)
+                const status = producerStatus(state)
+                return (
+                    (status !== null && !needsAttention(status)) ||
+                    isResolvedByOverride(summary, state)
+                )
+            })
+        return {
+            label: resolved
+                ? 'Producer verdict · overridden'
+                : 'Producer verdict',
+            text: worst,
+            tone: statusTone(worst),
+            attention: needsAttention(worst) && !resolved,
+        }
+    }
+    const loading = summaries.some((summary) => {
+        return states.get(summary.summary_id)?.kind === 'loading'
+    })
+    const label = loading ? 'Loading verdict' : 'Stored verdict'
+    if (summaries.some(hasStoredAttention))
+        return {
+            label,
+            text: 'NEEDS ATTENTION',
+            tone: 'danger',
+            attention: true,
+        }
+    return {
+        label,
+        text: 'VERDICT NOT AVAILABLE',
+        tone: 'unknown',
+        attention: false,
+    }
 }
