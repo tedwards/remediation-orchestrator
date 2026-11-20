@@ -12,6 +12,7 @@ import type { HeaderFacts, Verdict } from './screen_test_v2_adapter'
 import { readOverview } from './screen_test_v2_api'
 import { NeedAttention } from './screen_test_v2_attention'
 import { ResultsWorkspace } from './screen_test_v2_drawer'
+import { ReportArtifacts, ReportConfiguration } from './screen_test_v2_files'
 import { SummaryNotice, useSummaries } from './screen_test_v2_summaries'
 import { followLegacyLink, useReportView } from './screen_test_v2_state'
 import type { ReportView, UpdateView } from './screen_test_v2_state'
@@ -281,10 +282,10 @@ function ReportHeader({
 
 function ReportSections({
     fileCount,
-    resultsContent,
+    contents,
 }: {
     fileCount: number
-    resultsContent: ReactNode
+    contents: Record<string, ReactNode>
 }) {
     return (
         <>
@@ -311,14 +312,18 @@ function ReportSections({
                         aria-labelledby={`${id}-heading`}
                         nve-layout="column gap:md"
                     >
-                        <h2
-                            id={`${id}-heading`}
-                            nve-text="heading"
-                            tabIndex={-1}
-                        >
-                            {title}
-                        </h2>
-                        {id === 'results' && resultsContent}
+                        {/* The configuration card's accordion header holds
+                            its own configuration-heading. */}
+                        {id !== 'configuration' && (
+                            <h2
+                                id={`${id}-heading`}
+                                nve-text="heading"
+                                tabIndex={-1}
+                            >
+                                {title}
+                            </h2>
+                        )}
+                        {contents[id]}
                     </section>
                 )
             })}
@@ -476,6 +481,12 @@ function ReportContent({
             />
         </>
     )
+    const artifactsContent = (
+        <ReportArtifacts overview={overview} view={view} update={update} />
+    )
+    const configurationContent = (
+        <ReportConfiguration overview={overview} view={view} update={update} />
+    )
     return (
         <div nve-layout="column gap:lg">
             <ReportHeader
@@ -503,7 +514,11 @@ function ReportContent({
             )}
             <ReportSections
                 fileCount={fileCount}
-                resultsContent={resultsContent}
+                contents={{
+                    results: resultsContent,
+                    artifacts: artifactsContent,
+                    configuration: configurationContent,
+                }}
             />
         </div>
     )

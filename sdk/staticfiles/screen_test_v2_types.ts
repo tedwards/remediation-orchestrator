@@ -18,6 +18,7 @@ export type V2Phase = {
 
 export type V2Summary = {
     summary_id: number
+    name: string
     updated_at: string
     phase_key: string | null
     test_type: string
@@ -36,11 +37,30 @@ export type V2Overview = {
     run_id: string
     status: string
     started_at: string | null
+    configuration: V2Configuration
     warnings: string[]
     phases: V2Phase[]
     sources: V2Summary[]
-    // Only the count is read here.
-    artifacts: unknown[]
+    artifacts: V2Artifact[]
+}
+
+// Only the fields the report displays. Other native options stay as recorded.
+export type V2Configuration = {
+    script_name: string
+    entrypoint_name: string
+    max_parallel_tests: number
+    node_selection: {
+        slurm_reservation: string
+        explicit_nodes: string[] | null
+    } | null
+    tags: string[] | null
+}
+
+export type V2Artifact = {
+    artifact_id: number
+    summary_id: number
+    name: string
+    downloadable: boolean
 }
 
 export type RawMetric = {

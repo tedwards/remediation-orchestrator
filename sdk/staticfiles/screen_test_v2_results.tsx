@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useMemo, useRef } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import { useEffect, useMemo } from 'react'
+import type { ReactNode } from 'react'
 import { announceContentLoaded } from './fragment_target_page'
 import {
     countLabel,
@@ -16,6 +16,7 @@ import {
     statusTone,
 } from './screen_test_v2_adapter'
 import type { PhaseCardData } from './screen_test_v2_adapter'
+import { useNearViewport } from './screen_test_v2_summaries'
 import type { useSummaries } from './screen_test_v2_summaries'
 import { DANGER_CODE, PhaseTable, ResultsToolbar } from './screen_test_v2_rows'
 import type { ReportView, UpdateView } from './screen_test_v2_state'
@@ -70,36 +71,17 @@ function SummaryResult({
     )
 }
 
-// The layout scrolls inside main, so the observer's margin must apply there.
 function useRequestWhenNear(
-    card: RefObject<HTMLElement | null>,
+    near: boolean,
     summaries: V2Summary[],
     request: (summaryID: number) => void
 ): void {
     useEffect(
         function requestWhenNear() {
-            if (!summaries.length) return undefined
-            const element = card.current
-            if (!element) throw new Error('Phase card has no element.')
-            const root = element.closest('main')
-            if (!root) throw new Error('Phase card is outside main.')
-            const observer = new IntersectionObserver(
-                function requestOnApproach(entries) {
-                    const near = entries.some((entry) => {
-                        return entry.isIntersecting
-                    })
-                    if (!near) return
-                    observer.disconnect()
-                    for (const summary of summaries) request(summary.summary_id)
-                },
-                { root, rootMargin: '200px 0px' }
-            )
-            observer.observe(element)
-            return function stopObserving() {
-                observer.disconnect()
-            }
+            if (near)
+                for (const summary of summaries) request(summary.summary_id)
         },
-        [card, summaries, request]
+        [near, summaries, request]
     )
 }
 
@@ -176,8 +158,8 @@ function PhaseCard({
     summaryLoader: SummaryLoader
     children: ReactNode
 }) {
-    const ref = useRef<HTMLElement>(null)
-    useRequestWhenNear(ref, summaries, summaryLoader.request)
+    const { ref, near } = useNearViewport()
+    useRequestWhenNear(near, summaries, summaryLoader.request)
     const verdict = phaseVerdict(summaries, summaryLoader.states)
     const id = phase?.key ?? UNASSIGNED_ANCHOR
     const title = phaseTitle(phase)

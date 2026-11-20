@@ -54,13 +54,64 @@ async function readReportJSON<T>(
         const body: T = await response.json()
         return body
     }
+    throw requestError(response, await response.text())
+}
+
+function requestError(response: Response, body: string): ReportRequestError {
     const plainText =
         response.headers.get('Content-Type')?.startsWith('text/plain') ?? false
-    const message = plainText ? (await response.text()).trim() : ''
-    throw new ReportRequestError(
+    const message = plainText ? body.trim() : ''
+    return new ReportRequestError(
         message || `Report request failed (${response.status}).`,
         response.status
     )
+}
+
+export const PREVIEW_LIMIT = 1024 * 1024
+
+// size is the response's Content-Length, or null when that header is absent,
+// is not a byte count, or counts encoded bytes.
+export type Preview = { text: string; truncated: boolean; size: number | null }
+
+// Streams a same-origin file and cancels the read at PREVIEW_LIMIT bytes, so a
+// large file never loads whole. The text is shown as recorded, so no number
+// or key order changes.
+export async function readPreview(
+    path: string,
+    signal: AbortSignal
+): Promise<Preview> {
+    const response = await window.maestro.fetch(path, { signal })
+    if (!response.ok) throw requestError(response, await response.text())
+    const encoding = response.headers.get('Content-Encoding')
+    const header =
+        encoding === null || encoding === 'identity'
+            ? response.headers.get('Content-Length')
+            : null
+    const declared =
+        header !== null && /^\d+$/.test(header) ? Number(header) : NaN
+    const size = Number.isSafeInteger(declared) ? declared : null
+    const reader = response.body?.getReader()
+    if (!reader) throw new Error('The file response has no body.')
+    // A streaming decoder holds back a character the limit cuts in two.
+    const decoder = new TextDecoder()
+    let text = ''
+    let received = 0
+    for (;;) {
+        // eslint-disable-next-line no-await-in-loop -- Read streaming chunks in order.
+        const { done, value } = await reader.read()
+        if (done) break
+        const room = PREVIEW_LIMIT - received
+        received += value.length
+        if (value.length > room) {
+            // eslint-disable-next-line no-await-in-loop -- Cancel before returning the bounded preview.
+            await reader.cancel()
+            text += decoder.decode(value.subarray(0, room), { stream: true })
+            return { text, truncated: true, size }
+        }
+        text += decoder.decode(value, { stream: true })
+    }
+    text += decoder.decode()
+    return { text, truncated: false, size }
 }
 
 export function readOverview(
@@ -73,7 +124,7 @@ export function readOverview(
     )
 }
 
-function resultsURL(summaryID: number): string {
+export function resultsURL(summaryID: number): string {
     return `/screen-test/results/${summaryID}/json`
 }
 

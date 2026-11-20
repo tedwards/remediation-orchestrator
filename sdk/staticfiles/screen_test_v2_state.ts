@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useUrlSyncedState } from './components/useUrlSyncedState'
 import { PAGE_SIZE_OPTIONS } from './components/table/DataTable'
 import { decodeFragment } from './fragment_target'
@@ -162,7 +162,7 @@ function readReportView(url: URL, overview: V2Overview): ReportView {
     return rejected ? { ...view, rejection: rejected } : view
 }
 
-function reportURL(url: URL, view: ReportView): URL {
+export function reportURL(url: URL, view: ReportView): URL {
     const next = new URL(url)
     for (const [key, field] of Object.entries(FIELDS)) {
         const value = encode(field, view[key as keyof typeof FIELDS])
@@ -332,4 +332,32 @@ export function followLegacyLink(overview: V2Overview): string | null {
     window.history.replaceState(null, '', url)
     if (target && target !== current.hash) window.location.replace(target)
     return notice
+}
+
+// The accordion reports only user toggles, so restoring it from the URL never
+// writes. Nested Elements also dispatch bubbling open and close events, so only
+// the accordion's own events count.
+export function useAccordionField(
+    view: ReportView,
+    update: UpdateView,
+    field: 'configuration' | 'settings'
+) {
+    const [element, setElement] = useState<HTMLElement | null>(null)
+    useEffect(
+        function listenForToggles() {
+            if (!element) return undefined
+            function changed(event: Event): void {
+                if (event.target === element)
+                    update({ [field]: event.type === 'open' })
+            }
+            element.addEventListener('open', changed)
+            element.addEventListener('close', changed)
+            return function stopListening() {
+                element.removeEventListener('open', changed)
+                element.removeEventListener('close', changed)
+            }
+        },
+        [element, update, field]
+    )
+    return { ref: setElement, expanded: view[field] }
 }

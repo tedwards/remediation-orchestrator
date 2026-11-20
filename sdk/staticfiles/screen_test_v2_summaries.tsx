@@ -6,6 +6,36 @@ import { loadedSummary } from './screen_test_v2_adapter'
 import { failureAction, readSummary } from './screen_test_v2_api'
 import type { SummaryState, V2Summary } from './screen_test_v2_types'
 
+// near turns true once, within 200px of the scrolling main element, and never
+// resets.
+export function useNearViewport() {
+    const ref = useRef<HTMLElement>(null)
+    const [near, setNear] = useState(false)
+    useEffect(function observeApproach() {
+        const element = ref.current
+        if (!element) throw new Error('Observed section has no element.')
+        // The layout scrolls inside main, so the margin must apply there.
+        const root = element.closest('main')
+        if (!root) throw new Error('Observed section is outside main.')
+        const observer = new IntersectionObserver(
+            function markNear(entries) {
+                const approaching = entries.some((entry) => {
+                    return entry.isIntersecting
+                })
+                if (!approaching) return
+                observer.disconnect()
+                setNear(true)
+            },
+            { root, rootMargin: '200px 0px' }
+        )
+        observer.observe(element)
+        return function stopObserving() {
+            observer.disconnect()
+        }
+    }, [])
+    return { ref, near }
+}
+
 // An absent state means the summary has not been requested.
 export function useSummaries(summaries: readonly V2Summary[]): {
     states: ReadonlyMap<number, SummaryState>

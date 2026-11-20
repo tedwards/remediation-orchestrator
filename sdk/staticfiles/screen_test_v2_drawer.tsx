@@ -22,6 +22,7 @@ import {
     isSelected,
     jumpToResult,
     noSelection,
+    reportURL,
     selectResult,
 } from './screen_test_v2_state'
 import type { ReportView, UpdateView } from './screen_test_v2_state'
@@ -61,6 +62,17 @@ function chooseScope(
     return selectionExcluded([row], { ...view, ...next })
         ? { ...jumpToResult(record), scope }
         : next
+}
+
+// The whole report view with this summary's file selected, opened at Artifacts.
+// A plain link keeps Back, new-tab and copied links on the browser's own terms.
+function sourceLink(view: ReportView, summaryID: number): string {
+    const url = reportURL(new URL(window.location.href), {
+        ...view,
+        artifact: `s${summaryID}`,
+    })
+    url.hash = 'artifacts'
+    return url.href
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -359,7 +371,10 @@ function ErrorObject({ error }: { error: RawTest['error'] }) {
     )
 }
 
-function Evidence(selection: ScopeSelection) {
+function Evidence({
+    sourceName,
+    ...selection
+}: ScopeSelection & { sourceName: string }) {
     const { row, record, entries, choice, view, update } = selection
     const { test } = record
     // Shared results and labeled contexts keep every scope in the picker.
@@ -415,7 +430,12 @@ function Evidence(selection: ScopeSelection) {
                 update={update}
             />
             <span data-testid="report-evidence-source" nve-text="body sm">
-                <strong>Source</strong> summary #{record.summaryID} · {pointer}
+                <nve-button container="inline" size="sm">
+                    <a href={sourceLink(view, record.summaryID)}>
+                        Source {sourceName}
+                    </a>
+                </nve-button>{' '}
+                summary #{record.summaryID} · {pointer}
                 {producerText}
             </span>
         </div>
@@ -534,8 +554,9 @@ function ResultDrawer({
     const stored = overview.sources.find((summary) => {
         return summary.summary_id === record.summaryID
     })
+    if (!stored) throw new Error('Selected summary is not in the overview.')
     const phase = overview.phases.find((item) => {
-        return item.key === stored?.phase_key
+        return item.key === stored.phase_key
     })
     const phasePrefix = phase ? `${phaseTitle(phase)} · ` : ''
     const position = selection.summary.records.indexOf(record) + 1
@@ -597,7 +618,11 @@ function ResultDrawer({
                 key={`${view.source} ${view.path}`}
                 style={contentStyle}
             >
-                <Evidence {...selection} onScopeChange={changeScope} />
+                <Evidence
+                    {...selection}
+                    sourceName={stored.name}
+                    onScopeChange={changeScope}
+                />
             </nve-panel-content>
         </nve-panel>
     )
