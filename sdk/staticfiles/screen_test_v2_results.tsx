@@ -2,18 +2,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useMemo, useRef } from 'react'
-import type { RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
+import { announceContentLoaded } from './fragment_target_page'
 import {
     countLabel,
     participants,
     phaseCards,
+    phaseFailingHosts,
     phaseVerdict,
     producerStatus,
+    resultRows,
+    slurmNotation,
     statusTone,
 } from './screen_test_v2_adapter'
 import type { PhaseCardData } from './screen_test_v2_adapter'
 import type { useSummaries } from './screen_test_v2_summaries'
-import type { ReportView } from './screen_test_v2_state'
+import {
+    DANGER_CODE,
+    PhaseTable,
+    ResultsToolbar,
+    selectionExcluded,
+} from './screen_test_v2_rows'
+import { noSelection } from './screen_test_v2_state'
+import type { ReportView, UpdateView } from './screen_test_v2_state'
 import type {
     SummaryState,
     V2Overview,
@@ -103,8 +114,7 @@ function phaseTitle(phase: V2Phase | null): string {
     return phase.name || `Phase ${phase.number}`
 }
 
-function participantText(phase: V2Phase, summaries: V2Summary[]): string {
-    const members = participants(phase.groups, summaries)
+function participantText(members: ReturnType<typeof participants>): string {
     if (!members.hosts.length) return 'Participants not recorded'
     const label = countLabel(members.hosts.length, 'phase participant')
     return members.partial ? `At least ${label}` : label
@@ -141,19 +151,52 @@ function PhaseHeading({
     )
 }
 
+function PhaseParticipants({
+    text,
+    members,
+}: {
+    text: string | null
+    members: string
+}) {
+    if (!text) return null
+    return (
+        <span nve-text="body sm">
+            {text} {members && <code nve-text="code">{members}</code>}
+        </span>
+    )
+}
+
+function PhaseFailingNodes({ nodes }: { nodes: string }) {
+    if (!nodes) return null
+    return (
+        <span nve-text="body sm" data-testid="phase-failing-nodes">
+            Recorded failing nodes{' '}
+            <code nve-text="code" style={DANGER_CODE}>
+                {nodes}
+            </code>
+        </span>
+    )
+}
+
 function PhaseCard({
     card: { phase, summaries },
     summaryLoader,
+    children,
 }: {
     card: PhaseCardData
     summaryLoader: SummaryLoader
+    children: ReactNode
 }) {
     const ref = useRef<HTMLElement>(null)
     useRequestWhenNear(ref, summaries, summaryLoader.request)
     const verdict = phaseVerdict(summaries, summaryLoader.states)
     const id = phase?.key ?? UNASSIGNED_ANCHOR
     const title = phaseTitle(phase)
-    const participantsText = phase && participantText(phase, summaries)
+    const members = participants(phase?.groups ?? [], summaries)
+    const participantsText = phase && participantText(members)
+    const memberList = slurmNotation(members.hosts)
+    const failing = phaseFailingHosts(summaries, summaryLoader.states)
+    const failingList = slurmNotation(failing)
     return (
         <section
             ref={ref}
@@ -168,9 +211,11 @@ function PhaseCard({
                 </nve-card-header>
                 <nve-card-content>
                     <div nve-layout="column gap:sm">
-                        {participantsText && (
-                            <span nve-text="body sm">{participantsText}</span>
-                        )}
+                        <PhaseParticipants
+                            text={participantsText}
+                            members={memberList}
+                        />
+                        <PhaseFailingNodes nodes={failingList} />
                         {summaries.map((summary) => {
                             return (
                                 <SummaryResult
@@ -182,6 +227,7 @@ function PhaseCard({
                                 />
                             )
                         })}
+                        {children}
                     </div>
                 </nve-card-content>
             </nve-card>
@@ -201,30 +247,80 @@ function useRequestLinkedSummary(
     )
 }
 
+// A link whose filters hide its selected record opens closed once its summary
+// loads. Replace keeps the link's history entry and rejection notice.
+function useNormalizeSelection(
+    rows: ReturnType<typeof resultRows>,
+    view: ReportView,
+    update: UpdateView
+): void {
+    useEffect(
+        function normalizeSelection() {
+            if (selectionExcluded(rows, view))
+                update(noSelection, { replace: true })
+        },
+        [rows, view, update]
+    )
+}
+
+function useAnnounceResultRows(states: SummaryLoader['states']): void {
+    useEffect(
+        function announceResultRows() {
+            announceContentLoaded(document.documentElement)
+        },
+        [states]
+    )
+}
+
 export function ReportResults({
     overview,
     summaryLoader,
     view,
+    update,
 }: {
     overview: V2Overview
     summaryLoader: SummaryLoader
     view: ReportView
+    update: UpdateView
 }) {
     useRequestLinkedSummary(view.source, summaryLoader.request)
     const cards = useMemo(() => {
         return phaseCards(overview)
     }, [overview])
+    const rows = useMemo(
+        function loadedResultRows() {
+            return resultRows(overview, summaryLoader.states)
+        },
+        [overview, summaryLoader.states]
+    )
+    useNormalizeSelection(rows, view, update)
+    useAnnounceResultRows(summaryLoader.states)
+    const rowsByPhase = new Map<string | null, typeof rows>()
+    for (const row of rows) {
+        const phaseRows = rowsByPhase.get(row.phaseKey) ?? []
+        phaseRows.push(row)
+        rowsByPhase.set(row.phaseKey, phaseRows)
+    }
     if (!cards.length)
         return <p nve-text="body">No results recorded for this execution.</p>
     return (
         <div nve-layout="column gap:md">
+            <ResultsToolbar rows={rows} view={view} update={update} />
             {cards.map((card) => {
+                const phaseKey = card.phase?.key ?? null
+                const phaseRows = rowsByPhase.get(phaseKey) ?? []
                 return (
                     <PhaseCard
                         key={card.phase?.key ?? UNASSIGNED_ANCHOR}
                         card={card}
                         summaryLoader={summaryLoader}
-                    />
+                    >
+                        <PhaseTable
+                            rows={phaseRows}
+                            view={view}
+                            update={update}
+                        />
+                    </PhaseCard>
                 )
             })}
         </div>

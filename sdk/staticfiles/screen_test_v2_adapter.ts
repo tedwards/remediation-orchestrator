@@ -3,6 +3,7 @@
 
 import type {
     RawTest,
+    ResultRow,
     SummaryState,
     LoadedSummary,
     ResultsDocument,
@@ -63,19 +64,36 @@ function reportVerdict(
     return { status: 'unknown', text: 'RESULTS NOT LOADED' }
 }
 
-const FAILED_STATUSES = ['FAIL', 'ERROR', 'TIMEOUT', 'ABORTED']
+export const FAILED_STATUSES: readonly string[] = [
+    'FAIL',
+    'ERROR',
+    'TIMEOUT',
+    'ABORTED',
+]
 const SETTLED_STATUSES = ['SKIPPED', 'PASS']
 
 // Every value except PASS and SKIPPED needs attention, so a status this page
 // does not know is never hidden.
-function needsAttention(status: string): boolean {
+export function needsAttention(status: string): boolean {
     return !SETTLED_STATUSES.includes(status)
 }
 
 // Stored analysis uses pre-order, so association must keep the same order.
-function flattenTests(tests: RawTest[]): RawTest[] {
-    return tests.flatMap((test) => {
-        return [test, ...flattenTests(test.subtests ?? [])]
+function flattenTests(
+    tests: RawTest[],
+    path = '/results/tests',
+    parentName: string | null = null
+): { path: string; parentName: string | null; test: RawTest }[] {
+    return tests.flatMap((test, i) => {
+        const own = { path: `${path}/${i}`, parentName, test }
+        return [
+            own,
+            ...flattenTests(
+                test.subtests ?? [],
+                `${own.path}/subtests`,
+                test.test_name
+            ),
+        ]
     })
 }
 
@@ -83,25 +101,49 @@ export function loadedSummary(
     results: ResultsDocument,
     analysis: V2Analysis
 ): LoadedSummary {
+    const environment = new Set(
+        results.environment.hosts.map((host) => {
+            return host.hostname
+        })
+    )
     const { tests } = results.results
     const flattened = flattenTests(tests)
     const { results: testAnalyses } = analysis
     const matched =
         testAnalyses.length === flattened.length &&
-        flattened.every((test, position) => {
+        flattened.every(({ test }, position) => {
             return test.test_name === testAnalyses[position].test_name
         })
-    const records = flattened.map((test, position): TestRecord => {
-        if (!matched) return { status: test.status, analysis: null }
-        const testAnalysis = testAnalyses[position]
-        const { stored_status, overridden } = testAnalysis
-        // Stored FAILED drops the producer's precise failure status, so the
-        // page keeps the producer's status.
-        const status =
-            overridden && stored_status === 'PASSED' ? 'PASS' : test.status
-        return { status, analysis: testAnalysis }
-    })
-    return { kind: 'loaded', results, analysis, matched, records }
+    const records = flattened.map(
+        ({ path, parentName, test }, position): TestRecord => {
+            const nodeEntries: number[] = []
+            const contextEntries: number[] = []
+            for (const [i, entry] of (test.per_host_results ?? []).entries())
+                (environment.has(entry.hostname)
+                    ? nodeEntries
+                    : contextEntries
+                ).push(i)
+            const record = {
+                summaryID: analysis.summary_id,
+                updated: analysis.updated_at,
+                path,
+                parentName,
+                test,
+                nodeEntries,
+                contextEntries,
+            }
+            if (!matched)
+                return { ...record, status: test.status, analysis: null }
+            const testAnalysis = testAnalyses[position]
+            const { stored_status, overridden } = testAnalysis
+            // Stored FAILED drops the producer's precise failure status, so the
+            // page keeps the producer's status.
+            const status =
+                overridden && stored_status === 'PASSED' ? 'PASS' : test.status
+            return { ...record, status, analysis: testAnalysis }
+        }
+    )
+    return { kind: 'loaded', results, analysis, matched, environment, records }
 }
 
 export type HeaderFacts = {
@@ -342,4 +384,167 @@ export function phaseVerdict(
         tone: 'unknown',
         attention: false,
     }
+}
+
+export function resultRows(
+    overview: V2Overview,
+    states: ReadonlyMap<number, SummaryState>
+): ResultRow[] {
+    const pending = new Map<string | null, number>()
+    const unavailable = new Map<string | null, number>()
+    const rows = new Map<string, ResultRow>()
+    for (const summary of overview.sources) {
+        const state = states.get(summary.summary_id)
+        if (state?.kind !== 'loaded') {
+            const counts = state?.kind === 'error' ? unavailable : pending
+            counts.set(
+                summary.phase_key,
+                (counts.get(summary.phase_key) ?? 0) + 1
+            )
+            continue
+        }
+        const environment = [...state.environment]
+        for (const record of state.records) {
+            const name = record.test.test_name
+            const key = JSON.stringify([
+                summary.phase_key,
+                record.parentName,
+                name,
+            ])
+            const row = rows.get(key) ?? {
+                key,
+                phaseKey: summary.phase_key,
+                name,
+                parentName: record.parentName,
+                records: [],
+                members: [],
+                pendingSummaries: 0,
+                unavailableSummaries: 0,
+            }
+            const entries = record.test.per_host_results ?? []
+            const nodes = record.nodeEntries.map((i) => {
+                return entries[i].hostname
+            })
+            row.records.push(record)
+            row.members.push(nodes.length ? nodes : environment)
+            rows.set(key, row)
+        }
+    }
+    return [...rows.values()].map((row) => {
+        return {
+            ...row,
+            pendingSummaries: pending.get(row.phaseKey) ?? 0,
+            unavailableSummaries: unavailable.get(row.phaseKey) ?? 0,
+        }
+    })
+}
+
+// Opening a row shows its first shown record that needs attention, else its
+// first shown record. The row must show at least one record.
+export function defaultRecord(
+    row: ResultRow,
+    shown: (i: number) => boolean
+): TestRecord {
+    const records = row.records.filter((_, i) => {
+        return shown(i)
+    })
+    if (!records.length)
+        throw new Error('defaultRecord: the row shows no record')
+    return (
+        records.find((record) => {
+            return needsAttention(record.status)
+        }) ?? records[0]
+    )
+}
+
+// Keep address and pair identifiers intact when shortening DNS labels.
+export function shortHostname(label: string): string {
+    if (
+        label.includes('→') ||
+        label.includes(':') ||
+        /^\d+(?:\.\d+){3}$/.test(label)
+    )
+        return label
+    return label.split('.')[0]
+}
+
+// Suffixes stay strings, so a value beyond Number's safe range keeps its
+// recorded digits. Equal widths sort as text in numeric order.
+export function slurmNotation(hosts: readonly string[]): string {
+    const groups = new Map<string, { prefix: string; digits: string[] }>()
+    const names: string[] = []
+    for (const host of new Set(hosts.map(shortHostname))) {
+        let suffix = host.length
+        while (suffix > 0) {
+            const digit = host[suffix - 1]
+            if (digit < '0' || digit > '9') break
+            suffix--
+        }
+        if (suffix === host.length) {
+            names.push(host)
+            continue
+        }
+        const prefix = host.slice(0, suffix)
+        const digits = host.slice(suffix)
+        const key = JSON.stringify([prefix, digits.length])
+        const group = groups.get(key) ?? { prefix, digits: [] }
+        group.digits.push(digits)
+        groups.set(key, group)
+    }
+    for (const { prefix, digits } of groups.values()) {
+        digits.sort()
+        const segments: string[] = []
+        let start = digits[0]
+        for (let i = 1; i <= digits.length; i++) {
+            if (
+                i < digits.length &&
+                BigInt(digits[i]) === BigInt(digits[i - 1]) + 1n
+            )
+                continue
+            const end = digits[i - 1]
+            segments.push(start === end ? start : `${start}-${end}`)
+            start = digits[i]
+        }
+        names.push(
+            digits.length > 1
+                ? `${prefix}[${segments.join(',')}]`
+                : `${prefix}${segments[0]}`
+        )
+    }
+    return names.sort().join(', ')
+}
+
+// Summary-level failure signals cannot be attributed to an individual test.
+// Test-derived nodes honor the effective result's override status.
+export function phaseFailingHosts(
+    summaries: V2Summary[],
+    states: ReadonlyMap<number, SummaryState>
+): string[] {
+    const hosts = new Set<string>()
+    for (const summary of summaries) {
+        const state = states.get(summary.summary_id)
+        if (state?.kind !== 'loaded') continue
+        const { results, records } = state
+        for (const host of results.result_summary.bad_nodes ?? [])
+            hosts.add(host)
+        // Unknown or unfinished run-level status is not evidence of a failing host.
+        for (const entry of results.results.host_results ?? [])
+            if (
+                state.environment.has(entry.hostname) &&
+                FAILED_STATUSES.includes(entry.status)
+            )
+                hosts.add(entry.hostname)
+        for (const record of records)
+            for (const host of failingHosts(record)) hosts.add(host)
+    }
+    return [...hosts]
+}
+
+export function failingHosts(record: TestRecord): string[] {
+    if (!needsAttention(record.status)) return []
+    const entries = record.test.per_host_results ?? []
+    const hosts: string[] = []
+    for (const i of record.nodeEntries)
+        if (needsAttention(entries[i].status)) hosts.push(entries[i].hostname)
+    return hosts
 }

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useRef } from 'react'
+import { useCallback, useRef } from 'react'
 import { useUrlSyncedState } from './components/useUrlSyncedState'
 import { decodeFragment } from './fragment_target'
-import type { V2Overview, V2Phase } from './screen_test_v2_types'
+import type { TestRecord, V2Overview, V2Phase } from './screen_test_v2_types'
 
 // A choice lists its default first.
 type Field = 'text' | 'flag' | 'page' | 'id' | readonly [string, string]
@@ -41,7 +41,7 @@ type Decoded<F extends Field> = F extends 'text'
 
 export type ReportView = {
     -readonly [K in keyof typeof FIELDS]: Decoded<(typeof FIELDS)[K]>
-} & { rejection?: string }
+} & { rejection?: string; replace?: boolean }
 
 const TEST_POINTER =
     /^\/results\/tests\/(0|[1-9]\d*)(\/subtests\/(0|[1-9]\d*))*$/
@@ -80,12 +80,7 @@ function encode(field: Field, value: string | boolean | number): string {
 function clearSelection(view: ReportView, ...messages: string[]): ReportView {
     return {
         ...view,
-        source: 0,
-        updated: '',
-        path: '',
-        scope: '',
-        expanded: false,
-        reasoning: false,
+        ...noSelection,
         rejection: messages.filter(Boolean).join(' '),
     }
 }
@@ -163,25 +158,83 @@ function reportURL(url: URL, view: ReportView): URL {
     return next
 }
 
+// Updates the listed view fields, keeping the rest. replace marks a fix the
+// page makes itself, preserving its history entry and any link notice.
+export type UpdateView = (
+    changes: Partial<Omit<ReportView, 'replace' | 'rejection'>>,
+    options?: { replace?: boolean }
+) => void
+
 // Opening a link drops an empty value or a default such as page 1, so the
 // history entry is replaced. The rewritten URL no longer holds the rejected
 // fields, so a later read, such as a fragment navigation, keeps the rejection.
-export function useReportView(overview: V2Overview): ReportView {
+export function useReportView(overview: V2Overview): {
+    view: ReportView
+    update: UpdateView
+} {
     const rejection = useRef<string | undefined>(undefined)
-    const [view] = useUrlSyncedState(
+    const [view, setView] = useUrlSyncedState(
         function readURL() {
             const next = readReportView(new URL(window.location.href), overview)
             return { ...next, rejection: next.rejection ?? rejection.current }
         },
-        function replaceURL(next: ReportView) {
+        function writeURL(next: ReportView) {
             const current = new URL(window.location.href)
             const url = reportURL(current, next)
-            if (url.href !== current.href)
+            if (url.href === current.href) return
+            const opened = reportURL(current, readReportView(current, overview))
+            if (next.replace || opened.href === url.href)
                 window.history.replaceState(null, '', url)
+            else window.history.pushState(null, '', url)
         }
     )
+    const update = useCallback<UpdateView>(
+        function update(changes, options) {
+            setView(function mergeView(previous) {
+                if (options?.replace)
+                    return { ...previous, ...changes, replace: true }
+                return {
+                    ...previous,
+                    ...changes,
+                    rejection: undefined,
+                    replace: undefined,
+                }
+            })
+        },
+        [setView]
+    )
     rejection.current = view.rejection
-    return view
+    return { view, update }
+}
+
+// Selects a result's whole record with its recorded generation, so a copied
+// link opens the same result. Expanded mode stays as it is.
+export function selectResult(record: TestRecord): Partial<ReportView> {
+    return {
+        source: record.summaryID,
+        updated: record.updated,
+        path: record.path,
+        scope: '',
+        reasoning: false,
+        metric_query: '',
+        metric_page: 1,
+    }
+}
+
+// The view's generation was checked against the overview when it was read.
+export function isSelected(record: TestRecord, view: ReportView): boolean {
+    return record.summaryID === view.source && record.path === view.path
+}
+
+export const noSelection: Partial<ReportView> = {
+    expanded: false,
+    reasoning: false,
+    source: 0,
+    updated: '',
+    path: '',
+    scope: '',
+    metric_query: '',
+    metric_page: 1,
 }
 
 // The status page links a phase as #section-<name>, or #section-phase-<number>

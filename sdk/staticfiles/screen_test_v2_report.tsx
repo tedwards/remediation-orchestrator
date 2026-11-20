@@ -406,7 +406,7 @@ function ReportContent({
 }) {
     const summaryLoader = useSummaries(overview.sources)
     const { states, retry } = summaryLoader
-    const view = useReportView(overview)
+    const { view, update } = useReportView(overview)
     // Source documents are listed with the run's artifacts.
     const fileCount = overview.sources.length + overview.artifacts.length
     const summaryNotices = overview.sources.map((summary) => {
@@ -429,6 +429,7 @@ function ReportContent({
                 overview={overview}
                 summaryLoader={summaryLoader}
                 view={view}
+                update={update}
             />
         </>
     )
