@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/history"
@@ -61,7 +60,6 @@ type reportOverviewWireResponse struct {
 	} `json:"phases"`
 	Sources []struct {
 		SummaryID      int64   `json:"summary_id"`
-		UpdatedAt      string  `json:"updated_at"`
 		OverallPassed  bool    `json:"overall_passed"`
 		TotalTests     int     `json:"total_tests"`
 		PassedTests    int     `json:"passed_tests"`
@@ -130,10 +128,6 @@ func seedReportOverview(t *testing.T, ctx context.Context, pool *pgxpool.Pool, p
 		if err := history.Insert(ctx, pool, event); err != nil {
 			t.Fatal(err)
 		}
-	}
-	updated := time.Date(2026, 3, 3, 12, 0, 0, 500000000, time.UTC)
-	if _, err := pool.Exec(ctx, `UPDATE screentest_run_summaries SET updated_at = @updated WHERE id = @id`, pgx.NamedArgs{"updated": updated, "id": ids["a"]}); err != nil {
-		t.Fatal(err)
 	}
 
 	return ids
@@ -222,7 +216,7 @@ func testAPIReportOverview(t *testing.T, pool *pgxpool.Pool) {
 		if !reflect.DeepEqual(sources, want) {
 			t.Fatalf("sources=%+v, want %+v", sources, want)
 		}
-		if a := got.Sources[0]; a.UpdatedAt != "2026-03-03T12:00:00.5Z" || a.TotalTests != 4 || a.PassedTests != 1 || a.OverallPassed {
+		if a := got.Sources[0]; a.TotalTests != 4 || a.PassedTests != 1 || a.OverallPassed {
 			t.Fatalf("header=%+v", a)
 		}
 		var flaggedResults []string

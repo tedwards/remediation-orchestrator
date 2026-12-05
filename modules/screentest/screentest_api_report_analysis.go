@@ -20,7 +20,6 @@ const reportAnalysisTimeout = 30 * time.Second
 
 type reportAnalysisResponse struct {
 	SummaryID      int64                         `json:"summary_id"`
-	UpdatedAt      time.Time                     `json:"updated_at"`
 	Results        []*reportResultResponse       `json:"results"`
 	Recommendation *reportRecommendationResponse `json:"recommendation" extensions:"x-nullable"`
 	TraceURL       *string                       `json:"trace_url" extensions:"x-nullable"`
@@ -116,7 +115,6 @@ func (m *Module) buildReportAnalysis(ctx context.Context, summary *results.Scree
 	rows := bySummary[summary.ID]
 	data := &reportAnalysisResponse{
 		SummaryID: summary.ID,
-		UpdatedAt: summary.UpdatedAt.UTC(),
 		Results:   make([]*reportResultResponse, 0, len(rows)),
 	}
 	byResult := make(map[int64]*reportResultResponse, len(rows))

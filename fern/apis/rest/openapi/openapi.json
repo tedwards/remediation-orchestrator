@@ -897,9 +897,6 @@
         "trace_url": {
           "type": "string",
           "x-nullable": true
-        },
-        "updated_at": {
-          "type": "string"
         }
       },
       "type": "object"
@@ -1212,9 +1209,6 @@
         },
         "total_tests": {
           "type": "integer"
-        },
-        "updated_at": {
-          "type": "string"
         }
       },
       "type": "object"
