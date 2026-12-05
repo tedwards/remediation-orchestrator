@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/results"
@@ -53,7 +52,6 @@ type reportReadFixture struct {
 	ctx       context.Context
 	summaryID int64
 	child     string
-	updatedAt time.Time
 }
 
 func newReportReadFixture(t *testing.T, pool *pgxpool.Pool) reportReadFixture {
@@ -70,13 +68,9 @@ func newReportReadFixture(t *testing.T, pool *pgxpool.Pool) reportReadFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated := time.Date(2026, 3, 3, 12, 0, 0, 123450000, time.UTC)
-	if _, err = pool.Exec(ctx, `UPDATE screentest_run_summaries SET updated_at = @updated WHERE id = @id`, pgx.NamedArgs{"updated": updated, "id": id}); err != nil {
-		t.Fatal(err)
-	}
 	m := newCorrectionsTestModule(t, pool, true)
 	m.pool, m.resultsStore, m.runAnalysisStore = pool, store, NewRunAnalysisStore(pool)
-	return reportReadFixture{m, ctx, id, child, updated}
+	return reportReadFixture{m, ctx, id, child}
 }
 
 func (f reportReadFixture) read(ctx context.Context, id, query string) *httptest.ResponseRecorder {
@@ -141,7 +135,7 @@ func testAPIReportAnalysis(t *testing.T, pool *pgxpool.Pool) {
 	f := newReportReadFixture(t, pool)
 	t.Run("duplicate nested results retain their own evidence", func(t *testing.T) {
 		data := readReportAnalysis(t, f, f.ctx)
-		if data.SummaryID != f.summaryID || !data.UpdatedAt.Equal(f.updatedAt) {
+		if data.SummaryID != f.summaryID {
 			t.Fatalf("identity=%+v", data)
 		}
 		if len(data.Results) != 3 {

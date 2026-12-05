@@ -57,7 +57,6 @@ type reportGroupResponse struct {
 
 type reportSourceResponse struct {
 	SummaryID      int64                         `json:"summary_id"`
-	UpdatedAt      time.Time                     `json:"updated_at"`
 	ChildRunID     string                        `json:"child_run_id"`
 	Name           string                        `json:"name"`
 	PhaseKey       *string                       `json:"phase_key" extensions:"x-nullable"`
@@ -194,7 +193,6 @@ func (m *Module) buildReportOverview(ctx context.Context, run *ScreenTestRun) (*
 	for _, s := range summaries {
 		source := reportSourceResponse{
 			SummaryID:      s.ID,
-			UpdatedAt:      s.UpdatedAt.UTC(),
 			ChildRunID:     s.RunID,
 			Name:           path.Base(s.ResultPath),
 			TestType:       s.TestType,
