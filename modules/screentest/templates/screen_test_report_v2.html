@@ -25,8 +25,4 @@
 >
     {{marshalJS .Bootstrap}}
 </script>
-<script
-    type="module"
-    src="{{staticBundle `screen_test_v2_report.tsx`}}"
-></script>
-{{end}}
+{{staticEntry `screen_test_v2_report.tsx`}} {{end}}

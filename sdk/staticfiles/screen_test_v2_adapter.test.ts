@@ -18,13 +18,17 @@ import {
     summaryFacts,
     phaseVerdict,
     reportVerdict,
+    reportResultsView,
+    slurmNotation,
 } from './screen_test_v2_adapter.js'
 import {
     failureAction,
     readOverview,
     readSummary,
 } from './screen_test_v2_api.js'
+import { readReportView } from './screen_test_v2_state.js'
 import type {
+    RawTest,
     ResultsDocument,
     SummaryState,
     V2Analysis,
@@ -33,6 +37,8 @@ import type {
 } from './screen_test_v2_types.js'
 
 const document: ResultsDocument = {
+    environment: { hosts: [] },
+    result_summary: {},
     results: {
         tests: [
             {
@@ -48,6 +54,7 @@ const document: ResultsDocument = {
     },
 }
 const analysis: V2Analysis = {
+    summary_id: 1,
     results: [
         { test_name: 'suite', stored_status: 'FAILED', overridden: false },
         { test_name: 'repeat', stored_status: 'PASSED', overridden: false },
@@ -130,6 +137,7 @@ describe('loadedSummary', () => {
     test('an empty summary loads without a failure', () => {
         const loaded = loadedSummary(
             {
+                ...document,
                 results: { tests: [] },
             },
             { ...analysis, results: [] }
@@ -196,6 +204,7 @@ describe('headerFacts', () => {
             'SKIPPED',
         ]
         const results = {
+            ...document,
             results: {
                 tests: statuses.map((status) => {
                     return { test_name: status, status }
@@ -444,8 +453,7 @@ describe('phaseVerdict', () => {
     })
 })
 
-describe('phaseCardView', () => {
-    const phase = overview.phases[0]
+function usePluralize() {
     const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
     beforeEach(() => {
         Object.defineProperty(globalThis, 'window', {
@@ -463,6 +471,11 @@ describe('phaseCardView', () => {
         if (previous) Object.defineProperty(globalThis, 'window', previous)
         else Reflect.deleteProperty(globalThis, 'window')
     })
+}
+
+describe('phaseCardView', () => {
+    const phase = overview.phases[0]
+    usePluralize()
 
     test('a recorded phase shows its participants and stored counts', () => {
         expect(
@@ -472,6 +485,8 @@ describe('phaseCardView', () => {
             title: 'Phase 1',
             verdict: { status: 'danger', text: 'FAILED' },
             participants: '2 phase participants',
+            members: 'node-[1-2]',
+            failingNodes: '',
             tests: { passed: 1, total: 4, types: ['SNST'] },
         })
     })
@@ -598,5 +613,271 @@ describe('readSummary', () => {
         expect(settled).toBe(false)
         release()
         await expect(read).resolves.toEqual({ results: document, analysis })
+    })
+})
+
+function resultFixture(tests: RawTest[]) {
+    const execution = { ...overview, sources: [{ ...summary }] }
+    const state = loadedSummary(
+        {
+            environment: {
+                hosts: [
+                    { hostname: 'node-01.example' },
+                    { hostname: 'node-02.example' },
+                ],
+            },
+            result_summary: {},
+            results: { tests },
+        },
+        { summary_id: 1, results: [] }
+    )
+    const states = new Map<number, SummaryState>([[1, state]])
+    const view = readReportView(
+        new URL('https://maestro.test/report'),
+        execution
+    )
+    function render(changes: Partial<typeof view> = {}) {
+        return reportResultsView(execution, states, { ...view, ...changes })
+    }
+    return { execution, state, states, render }
+}
+
+describe('result display values', () => {
+    usePluralize()
+    test.each([
+        [[], ''],
+        [
+            ['node-03', 'node-01', 'node-02', 'node-02', 'node-05'],
+            'node-[01-03,05]',
+        ],
+        [
+            [
+                'node-9007199254740993',
+                'node-9007199254740992',
+                'node-9007199254740995',
+            ],
+            'node-[9007199254740992-9007199254740993,9007199254740995]',
+        ],
+        [
+            ['192.0.2.1', '::1', 'left.example → right.example'],
+            '192.0.2.1, ::1, left.example → right.example',
+        ],
+    ] as const)(
+        'formats recorded membership %j without inventing nodes',
+        (hosts, expected) => {
+            expect(slurmNotation(hosts)).toBe(expected)
+        }
+    )
+
+    test.each([
+        [
+            'shared',
+            [false, false],
+            '2 phase participants · shared result',
+            null,
+            '1 failing group',
+        ],
+        [
+            'per-host',
+            [true, true],
+            '1 node with recorded host results',
+            '1 failing node',
+            null,
+        ],
+        [
+            'hybrid',
+            [true, false],
+            '2 nodes · shared and per-host results',
+            '1 failing node',
+            '1 failing group',
+        ],
+    ] as const)(
+        '%s scope preserves host evidence and deduplicates repeated groups',
+        (_name, perHost, label, nodes, groups) => {
+            const fixture = resultFixture(
+                perHost.map((hasHost) => {
+                    return {
+                        test_name: 'network',
+                        status: 'FAIL',
+                        per_host_results: hasHost
+                            ? [{ hostname: 'node-01.example', status: 'FAIL' }]
+                            : [],
+                    }
+                })
+            )
+            const row = fixture.render().phases[0].table.rows[0]
+            expect(row.scope.label).toBe(label)
+            expect(row.failing).toMatchObject({
+                nodeCount: nodes,
+                groupCount: groups,
+            })
+            if (groups)
+                expect(row.failing.groups).toEqual([
+                    {
+                        summaryID: 1,
+                        membership: 'node-[01-02]',
+                        summary: ' · summary #1',
+                    },
+                ])
+            expect(row.detail).toBe('2 summary results')
+        }
+    )
+
+    test('counts PASS only, retains unexpected outcomes and selects the first visible failure', () => {
+        const fixture = resultFixture(
+            ['PASS', 'SKIPPED', 'UNRECOGNIZED'].map((status) => {
+                return { test_name: 'network', status }
+            })
+        )
+        const row = fixture.render().phases[0].table.rows[0]
+        expect(row.passed).toBe('1 / 3 passed')
+        expect(row.outcomes).toEqual([
+            { text: 'UNRECOGNIZED', tone: 'unknown' },
+        ])
+        expect(row.record.path).toBe('/results/tests/2')
+        expect(
+            fixture.render({ status: 'SKIPPED' }).phases[0].table.rows[0].record
+                .path
+        ).toBe('/results/tests/1')
+        const selected = fixture.render({ source: 1, path: '/results/tests/2' })
+        expect(selected.phases[0].table.rows[0].actionLabel).toBe(
+            'Close network results'
+        )
+        expect(selected.phases[0].table.selectedRowKey).toBe(row.key)
+    })
+
+    test('filters count matching records while rows retain all their results and shared selections can be excluded', () => {
+        const fixture = resultFixture([
+            { test_name: 'network', status: 'PASS' },
+            { test_name: 'network', status: 'FAIL' },
+        ])
+        const filtered = fixture.render({
+            source: 1,
+            path: '/results/tests/1',
+            status: 'PASS',
+            node: 'node-01',
+        })
+        expect(filtered.toolbar.showing).toBe('Showing 1 of 2 results')
+        expect(filtered.phases[0].table.rows[0].passed).toBe('1 / 2 passed')
+        expect(filtered.phases[0].table.rows[0].actionLabel).toBe(
+            'Open network results'
+        )
+        expect(filtered.selectionExcluded).toBe(true)
+        expect(fixture.render({ status: 'PASS' }).selectionExcluded).toBe(false)
+        const missing = fixture.render({
+            test: 'missing',
+            node: 'retained',
+            status: 'UNKNOWN',
+        })
+        expect(missing.phases[0].table).toMatchObject({
+            rows: [],
+            emptyMessage: 'No results match these filters.',
+        })
+        expect(missing.toolbar.showing).toBe('Showing 0 of 2 results')
+        expect(missing.toolbar.filters).toEqual({
+            test: { value: 'missing', options: ['missing', 'network'] },
+            node: {
+                value: 'retained',
+                options: ['node-01', 'node-02', 'retained'],
+            },
+            status: { value: 'UNKNOWN', options: ['FAIL', 'PASS', 'UNKNOWN'] },
+        })
+        expect(fixture.render().toolbar.showing).toBeNull()
+    })
+
+    test('producer bad_nodes is retained as recorded; derived run hosts exclude context and unfinished outcomes', () => {
+        const fixture = resultFixture([
+            {
+                test_name: 'network',
+                status: 'FAIL',
+                per_host_results: [
+                    { hostname: 'node-01.example', status: 'UNRECOGNIZED' },
+                    { hostname: 'left → right', status: 'FAIL' },
+                ],
+            },
+        ])
+        fixture.state.results.result_summary.bad_nodes = [
+            'producer-only',
+            'left → right',
+        ]
+        fixture.state.results.results.host_results = [
+            { hostname: 'node-02.example', status: 'RUNNING' },
+            { hostname: 'not-a-node', status: 'FAIL' },
+        ]
+        const phase = fixture.render().phases[0]
+        expect(phase.card.failingNodes).toBe(
+            'left → right, node-01, producer-only'
+        )
+        expect(phase.table.rows[0].failing.nodes).toBe('node-01')
+        expect(phase.table.rows[0].detail).toBe(
+            '1 summary result · 1 pair / labeled contexts'
+        )
+        fixture.state.results.results.host_results[0].status = 'ERROR'
+        expect(fixture.render().phases[0].card.failingNodes).toBe(
+            'left → right, node-[01-02], producer-only'
+        )
+        fixture.state.results.result_summary.bad_nodes = []
+        fixture.state.results.results.host_results = []
+        fixture.state.records[0].status = 'PASS'
+        const overridden = fixture.render().phases[0]
+        expect(overridden.card.failingNodes).toBe('')
+        expect(overridden.table.rows[0].failing).toMatchObject({
+            nodeCount: null,
+            groupCount: null,
+        })
+    })
+
+    test.each(['loading', 'error'] as const)(
+        'a %s summary stays explicit beside loaded row counts',
+        (kind) => {
+            const fixture = resultFixture([
+                { test_name: 'network', status: 'PASS' },
+            ])
+            fixture.execution.sources.push({ ...summary, summary_id: 2 })
+            fixture.states.set(
+                2,
+                kind === 'loading'
+                    ? { kind }
+                    : { kind, message: 'Unavailable', action: 'retry' }
+            )
+            const row = fixture.render().phases[0].table.rows[0]
+            expect([row.pending, row.unavailable]).toEqual(
+                kind === 'loading'
+                    ? ['1 summary loading', null]
+                    : [null, '1 summary unavailable']
+            )
+        }
+    )
+
+    test('same-named subtests stay separate by parent and unassigned results keep their own phase', () => {
+        const fixture = resultFixture(
+            ['first', 'second'].map((test_name) => {
+                return {
+                    test_name,
+                    status: 'PASS',
+                    subtests: [{ test_name: 'repeat', status: 'PASS' }],
+                }
+            })
+        )
+        expect(
+            fixture.render().phases[0].table.rows.map((row) => {
+                return [row.name, row.detail]
+            })
+        ).toEqual([
+            ['first', '1 summary result'],
+            ['repeat', '1 summary result · Subtest of first'],
+            ['second', '1 summary result'],
+            ['repeat', '1 summary result · Subtest of second'],
+        ])
+        fixture.execution.sources[0].phase_key = null
+        const phases = fixture.render().phases
+        expect(phases[0].table.hasResults).toBe(false)
+        expect(phases[1].card.id).toBe('unassigned-results')
+        expect(phases[1].table.rows).toHaveLength(4)
+        fixture.state.environment = new Set()
+        expect(fixture.render().phases[1].table.rows[0].scope).toEqual({
+            members: '',
+            label: 'Not recorded',
+        })
     })
 })

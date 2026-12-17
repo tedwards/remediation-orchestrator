@@ -49,10 +49,15 @@ export type RawTest = {
     // Statuses stay strings so unknown producer values can still be shown.
     status: string
     subtests?: RawTest[]
+    per_host_results?: RawHostEntry[]
 }
 
+export type RawHostEntry = { hostname: string; status: string }
+
 export type ResultsDocument = {
-    results: { tests: RawTest[] }
+    environment: { hosts: { hostname: string }[] }
+    result_summary: { bad_nodes?: string[] }
+    results: { tests: RawTest[]; host_results?: RawHostEntry[] }
 }
 
 export type V2TestAnalysis = {
@@ -62,14 +67,33 @@ export type V2TestAnalysis = {
 }
 
 export type V2Analysis = {
+    summary_id: number
     results: V2TestAnalysis[]
 }
 
 export type TestRecord = {
+    summaryID: number
+    path: string
+    parentName: string | null
+    test: RawTest
+    // Only entries whose hostname is in this document's environment are nodes.
+    nodeEntries: number[]
+    contextEntries: number[]
     // PASS after a false-positive override, else the producer's status.
     status: string
     // The stored analysis. Null in an unmatched summary.
     analysis: V2TestAnalysis | null
+}
+
+export type ResultRow = {
+    key: string
+    phaseKey: string | null
+    name: string
+    parentName: string | null
+    records: TestRecord[]
+    members: (readonly string[])[]
+    pendingSummaries: number
+    unavailableSummaries: number
 }
 
 export type SummaryState =
@@ -81,6 +105,7 @@ export type SummaryState =
           analysis: V2Analysis
           matched: boolean
           records: TestRecord[]
+          environment: ReadonlySet<string>
       }
 
 export type LoadedSummary = Extract<SummaryState, { kind: 'loaded' }>

@@ -44,14 +44,6 @@ type DataTableProps<T> = {
     // Prefix for data-testid attributes: `${testId}-grid`, `${testId}-row`,
     // `${testId}-pagination`.
     testId: string
-    // Out-of-range pages are clamped for display only — the parent's page
-    // state is not corrected. The parent owns resetting page when rows change.
-    page: number
-    pageSize: number
-    // Must be referentially stable (useState setters or memoized handlers);
-    // unstable references re-bind the pager listeners every render.
-    onPageChange: (page: number) => void
-    onPageSizeChange: (pageSize: number) => void
     /**
      * Makes the whole row a link to the returned URL. Every cell without its own
      * per-column `href` wraps its content in an anchor to this URL (the same
@@ -72,7 +64,36 @@ type DataTableProps<T> = {
      * largest group first.
      */
     groupOrder?: 'value' | 'count'
-}
+    /**
+     * Activates a row in place instead of navigating. The first column
+     * without its own `href` renders an inline button that reports
+     * `expanded` for the row matching `selectedRowKey`. A click elsewhere on
+     * the row activates it too. Links, buttons and form controls keep their own
+     * behavior. Mutually exclusive with `rowHref`.
+     */
+    onRowActivate?: (row: T) => void
+    rowActionLabel?: (row: T) => string
+    selectedRowKey?: string
+} & (
+    | {
+          pagination?: true
+          // Out-of-range pages are clamped for display only. The parent must
+          // reset page when rows change.
+          page: number
+          pageSize: number
+          // Must be referentially stable, such as a useState setter. An unstable
+          // reference re-binds the pager listeners every render.
+          onPageChange: (page: number) => void
+          onPageSizeChange: (pageSize: number) => void
+      }
+    | {
+          pagination: false
+          page?: never
+          pageSize?: never
+          onPageChange?: never
+          onPageSizeChange?: never
+      }
+)
 
 /**
  * The one place that wires nve-grid and its pagination plumbing. Pages describe
@@ -93,8 +114,8 @@ export function DataTable<T>({
     rows,
     rowKey,
     testId,
-    page,
-    pageSize,
+    page = 1,
+    pageSize = PAGE_SIZE_OPTIONS[0],
     onPageChange,
     onPageSizeChange,
     rowHref,
@@ -102,6 +123,10 @@ export function DataTable<T>({
     groupBy,
     onGroupByChange,
     groupOrder = 'value',
+    onRowActivate,
+    rowActionLabel,
+    selectedRowKey,
+    pagination,
 }: DataTableProps<T>) {
     const groupColumn = groupBy
         ? columns.find((col) => {
@@ -140,10 +165,11 @@ export function DataTable<T>({
     const safePage = Math.min(Math.max(page, 1), totalPages)
     const start = (safePage - 1) * pageSize
     const { pageRows, pageGroups } = useMemo(() => {
-        const slice = (grouping?.orderedRows ?? rows).slice(
-            start,
-            start + pageSize
-        )
+        const ordered = grouping?.orderedRows ?? rows
+        const slice =
+            pagination !== false
+                ? ordered.slice(start, start + pageSize)
+                : ordered
         if (!grouping) {
             return { pageRows: slice, pageGroups: undefined }
         }
@@ -158,7 +184,7 @@ export function DataTable<T>({
             }
         }
         return { pageRows: slice, pageGroups: buckets }
-    }, [grouping, rows, start, pageSize])
+    }, [grouping, rows, start, pageSize, pagination])
     // Group headers are collapsible. Keys are namespaced by group column so a
     // value collapsed under one grouping never pre-collapses another's.
     const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(
@@ -189,47 +215,70 @@ export function DataTable<T>({
             dropdown.hidePopover()
         }
     }
-    // Shared by the grouped and ungrouped paths so the row markup — and the
-    // optional row-link — lives in one place. When `rowHref` is set, every cell
-    // WITHOUT its own per-column `href` wraps its content in an anchor to the row
-    // URL (the same per-cell anchor mechanism as `href`, applied to the whole
-    // row). That gives pointer + click + new-tab on every column, no hardcoded
-    // column, and composes with per-column links (which keep their own anchor).
-    // The first such anchor is the labelled/keyboard target; the rest are
-    // tabIndex=-1 so keyboard tabs through one link per row (content stays
-    // readable — aria-hidden would suppress the cell data too).
+    const firstPlainColId = columns.find((col) => {
+        return !col.href
+    })?.id
+    // Per-cell links preserve native new-tab behavior across the row. Only the
+    // first plain cell is tabbable, so each row has one keyboard target.
     function renderDataRow(row: T): ReactNode {
+        const key = rowKey(row)
         const linkHref = rowHref?.(row)
-        const firstLinkColId = linkHref
-            ? columns.find((col) => !col.href)?.id
-            : undefined
+        function activateRow(event: MouseEvent): void {
+            // Selecting text to copy it must not activate the row.
+            if (window.getSelection()?.isCollapsed === false) return
+            const target = event.target
+            if (
+                target instanceof Element &&
+                target.closest(
+                    'a,button,select,input,textarea,label,summary,[role=button],nve-button,nve-icon-button,nve-copy-button'
+                )
+            )
+                return
+            onRowActivate?.(row)
+        }
+        const selected = onRowActivate ? selectedRowKey === key : undefined
+        const onClick = onRowActivate ? activateRow : undefined
         return (
             <nve-grid-row
-                key={rowKey(row)}
+                key={key}
                 data-testid={`${testId}-row`}
                 className={linkHref ? 'datatable-linked-row' : undefined}
+                selected={selected}
+                onClick={onClick}
             >
                 {columns.map((col) => {
                     const content = renderCell(col, row, testId)
-                    const isFirstLink = col.id === firstLinkColId
-                    return (
-                        <nve-grid-cell key={col.id}>
-                            {linkHref && !col.href ? (
-                                <a
-                                    className="datatable-row-link"
-                                    data-testid={`${testId}-row-link`}
-                                    href={linkHref}
-                                    {...(isFirstLink
-                                        ? { 'aria-label': rowHrefLabel?.(row) }
-                                        : { tabIndex: -1 })}
-                                >
-                                    {content}
-                                </a>
-                            ) : (
-                                content
-                            )}
-                        </nve-grid-cell>
-                    )
+                    const isFirstPlainColumn = col.id === firstPlainColId
+                    let cell = content
+                    if (onRowActivate && isFirstPlainColumn) {
+                        cell = (
+                            <nve-button
+                                data-testid={`${testId}-activate`}
+                                container="inline"
+                                aria-label={rowActionLabel?.(row)}
+                                expanded={selectedRowKey === key}
+                                onClick={function activateButton() {
+                                    onRowActivate(row)
+                                }}
+                            >
+                                {content}
+                            </nve-button>
+                        )
+                    } else if (linkHref && !col.href) {
+                        cell = (
+                            <a
+                                className="datatable-row-link"
+                                data-testid={`${testId}-row-link`}
+                                href={linkHref}
+                                {...(isFirstPlainColumn
+                                    ? { 'aria-label': rowHrefLabel?.(row) }
+                                    : { tabIndex: -1 })}
+                            >
+                                {content}
+                            </a>
+                        )
+                    }
+                    return <nve-grid-cell key={col.id}>{cell}</nve-grid-cell>
                 })}
             </nve-grid-row>
         )
@@ -237,7 +286,8 @@ export function DataTable<T>({
     // Keyed to the smallest step, not the current pageSize: hiding the pager
     // whenever one page suffices would strand users who select a step larger
     // than the row count, with no control left to shrink it again.
-    const showPagination = rows.length > PAGE_SIZE_OPTIONS[0]
+    const showPagination =
+        pagination !== false && rows.length > PAGE_SIZE_OPTIONS[0]
 
     const paginationRef = useRef<HTMLElement>(null)
     // The parent passes useState setters (onPageChange = setPage,
@@ -249,7 +299,9 @@ export function DataTable<T>({
     // re-renders.
     useEffect(() => {
         const el = paginationRef.current
-        if (!el) return undefined
+        if (!el || pagination === false) return undefined
+        const changePage = onPageChange
+        const changePageSize = onPageSizeChange
         // stepSizes must be set as a property, not an attribute, because
         // custom-element attributes don't deserialize arrays.
         const pager = el as HTMLElement & {
@@ -260,15 +312,15 @@ export function DataTable<T>({
             const target = e.target as unknown as { value: unknown }
             const n = Number(target.value)
             if (Number.isFinite(n)) {
-                onPageChange(n)
+                changePage(n)
             }
         }
         function onStepChange(e: Event): void {
             const target = e.target as unknown as { step: unknown }
             const n = Number(target.step)
             if (Number.isFinite(n) && n > 0) {
-                onPageSizeChange(n)
-                onPageChange(1)
+                changePageSize(n)
+                changePage(1)
             }
         }
         el.addEventListener('change', onChange)
@@ -279,7 +331,7 @@ export function DataTable<T>({
         }
         // showPagination is a dependency because the pager mounts and unmounts
         // with it; a pager that appears mid-mount must still get listeners.
-    }, [onPageChange, onPageSizeChange, showPagination])
+    }, [onPageChange, onPageSizeChange, showPagination, pagination])
 
     // Validated after every hook has run so the hook order is identical on the
     // throwing render and any later valid re-render (Rules of Hooks). A groupable
@@ -291,6 +343,16 @@ export function DataTable<T>({
                 `DataTable: column ${col.id} is groupable but has no groupKey`
             )
         }
+    }
+    if (rowHref && onRowActivate) {
+        throw new Error(
+            'DataTable: rowHref and onRowActivate are mutually exclusive'
+        )
+    }
+    if (onRowActivate && firstPlainColId === undefined) {
+        throw new Error(
+            'DataTable: onRowActivate needs a column without its own href'
+        )
     }
 
     return (

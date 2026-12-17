@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expectPageHeader } from '@/utils/assertions'
 import { withExpectedConsoleErrors } from '@/utils/expect-console-errors'
 import { expect, takeScreenshot, test } from '@/utils/fixtures'
@@ -178,6 +178,59 @@ type ReportData = {
 type SourceDocument = {
     result_summary: { overall_status: string }
     results: { tests: { status: string }[] }
+}
+
+function rowOpener(page: Page, name: string): Locator {
+    return page
+        .getByTestId('report-results-activate')
+        .and(page.getByLabel(new RegExp(`^(Open|Close) ${name} results$`)))
+}
+
+function resultRow(page: Page, name: string): Locator {
+    return page
+        .getByTestId('report-results-row')
+        .filter({ has: rowOpener(page, name) })
+}
+
+function filterControl(page: Page, label: string): Locator {
+    return page.getByRole('combobox', { name: label, exact: true })
+}
+
+async function clearOption(page: Page, label: string): Promise<void> {
+    const input = filterControl(page, label)
+    await input.click()
+    await input.press('Control+a')
+    await input.press('Backspace')
+    await input.press('Tab')
+}
+
+async function chooseOption(
+    page: Page,
+    label: string,
+    option: string
+): Promise<void> {
+    await filterControl(page, label).click()
+    await page
+        .getByRole('listbox')
+        .getByRole('option', { name: option, exact: true })
+        .click()
+}
+
+async function searchOption(
+    page: Page,
+    label: string,
+    query: string,
+    option: string
+): Promise<void> {
+    const input = filterControl(page, label)
+    await input.click()
+    await input.pressSequentially(query)
+    const options = page.getByRole('listbox').getByRole('option')
+    await expect(options.filter({ hasNotText: query })).toHaveCount(0)
+    await page
+        .getByRole('listbox')
+        .getByRole('option', { name: option, exact: true })
+        .click()
 }
 
 test('v2 report shows the execution header and preserves section navigation', async ({
@@ -834,7 +887,7 @@ test('v2 report groups sources into phase cards and restores shared report links
         const params = new URLSearchParams({
             report_source: String(workload),
             report_path: '/results/tests/0',
-            report_test: 'nccl',
+            report_test: 'Node_Scheduling_Validation',
             report_configuration: '1',
             report_expanded: '1',
             report_reasoning: '1',
@@ -877,9 +930,9 @@ test('v2 report groups sources into phase cards and restores shared report links
                 .toHaveText(verdict)
             await expect
                 .soft(
-                    card.getByText(`${members} phase participants`, {
-                        exact: true,
-                    })
+                    card.getByText(
+                        new RegExp(`^${members} phase participants rack-`)
+                    )
                 )
                 .toBeVisible()
             await expect
@@ -956,7 +1009,7 @@ test('v2 report groups sources into phase cards and restores shared report links
                 'Invalid report link (metric_page, source).',
             ],
             [
-                '&report_expanded=1&report_reasoning=1&report_test=nccl&report_configuration=1',
+                '&report_expanded=1&report_reasoning=1&report_test=Node_Scheduling_Validation&report_configuration=1',
             ],
             [
                 selectedLink({
@@ -994,7 +1047,10 @@ test('v2 report groups sources into phase cards and restores shared report links
             await expect
                 .soft(page)
                 .toHaveURL(
-                    reportURL(mixed, '&report_test=nccl&report_configuration=1')
+                    reportURL(
+                        mixed,
+                        '&report_test=Node_Scheduling_Validation&report_configuration=1'
+                    )
                 )
             for (const name of ['Artifacts', 'Workflow configuration'])
                 await expect
@@ -1038,6 +1094,7 @@ test('v2 report groups sources into phase cards and restores shared report links
             )
         }
         const hostSelection = {
+            report_test: 'multinode_network_nvl',
             report_source: String(multiNode),
             report_path: '/results/tests/0',
             report_scope: '/results/tests/0/per_host_results/0',
@@ -1083,4 +1140,301 @@ test('v2 report groups sources into phase cards and restores shared report links
 
     if (size) await page.setViewportSize(size)
     await takeScreenshot(page, testInfo, 'v2-report-phases')
+})
+
+test('v2 report lists grouped results and restores result filters and selection', async ({
+    page,
+    testData,
+}, testInfo) => {
+    const mixed = seededReport(testData, 'MIXED')
+    const single = mixed.PHASE_SUMMARY_IDS['Single node']
+    const multi = mixed.PHASE_SUMMARY_IDS['Multi node']
+    const opener = rowOpener.bind(null, page)
+    const row = resultRow.bind(null, page)
+    const shown = page.getByTestId('report-results-shown')
+    function selection(
+        id: number,
+        path: string,
+        fields: Record<string, string> = {}
+    ): string {
+        return `&${new URLSearchParams({ ...fields, report_source: String(id), report_path: path })}`
+    }
+    await openReport(page, mixed)
+    await expect(page.getByTestId('report-summary-attention')).toHaveText(
+        /^Failed tests\s*5 tests$/
+    )
+
+    await test.step('all recorded rows appear with counts, node scopes and failing groups', async () => {
+        await expect(
+            phaseCard(page, 'Single node').getByTestId('report-results-row')
+        ).toHaveCount(13)
+        await expect(page.getByTestId('report-results-pagination')).toHaveCount(
+            0
+        )
+        await expect
+            .soft(row('healthcheck'))
+            .toContainText(/72 summary results\s*FAIL\s*69 \/ 72 passed/)
+        await expect
+            .soft(row('healthcheck'))
+            .toContainText(
+                /rack-a-\[01-18\], rack-b-\[01-18\]\s*36 phase participants · shared result\s*3 failing groups/
+            )
+        for (const id of mixed.FAILED_SUMMARY_IDS.filter((id) => {
+            return single.includes(id)
+        }))
+            await expect
+                .soft(row('healthcheck'))
+                .toContainText(`summary #${id}`)
+        await expect
+            .soft(row('multinode_network_nvl'))
+            .toContainText(
+                /4 summary results · 120 pair \/ labeled contexts\s*PASS\s*4 \/ 4 passed/
+            )
+        await expect
+            .soft(row('Multi-Node_NCCL'))
+            .toContainText(
+                /33 phase participants · shared result\s*1 failing group/
+            )
+        await expect
+            .soft(row('dcgm'))
+            .toContainText(/36 summary results\s*PASS\s*36 \/ 36 passed/)
+        await expect
+            .soft(page.getByTestId('report-results-legend'))
+            .toContainText('No recorded failing result')
+        await takeScreenshot(page, testInfo, 'v2-report-results')
+    })
+
+    await test.step('text selection does not activate a row; pointer and keyboard activation toggle it', async () => {
+        const code = row('dcgm').getByRole('code')
+        await code.scrollIntoViewIfNeeded()
+        const bounds = (await code.boundingBox())!
+        const before = page.url()
+        await page.mouse.move(bounds.x + 1, bounds.y + bounds.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(
+            bounds.x + bounds.width - 1,
+            bounds.y + bounds.height / 2,
+            { steps: 5 }
+        )
+        await page.mouse.up()
+        await expect
+            .poll(() => {
+                return page.evaluate(() => {
+                    return window.getSelection()?.toString()
+                })
+            })
+            .toBeTruthy()
+        await expect(page).toHaveURL(before)
+        await row('dcgm')
+            .getByText('36 phase participants · shared result')
+            .click()
+        await expect(opener('dcgm')).toHaveJSProperty('expanded', true)
+        await expect(page).toHaveURL(
+            reportURL(mixed, selection(single[0], '/results/tests/4'))
+        )
+        // Native Elements exposes row selection through ElementInternals.
+        const accessibility = await page.context().newCDPSession(page)
+        async function selectedRows(): Promise<string[]> {
+            const { nodes } = await accessibility.send(
+                'Accessibility.getFullAXTree'
+            )
+            return nodes
+                .filter((node) => {
+                    return (
+                        node.role?.value === 'row' &&
+                        node.properties?.some((property) => {
+                            return (
+                                property.name === 'selected' &&
+                                property.value.value === true
+                            )
+                        })
+                    )
+                })
+                .map((node) => {
+                    return node.name?.value ?? ''
+                })
+        }
+        try {
+            await expect
+                .poll(selectedRows)
+                .toEqual([expect.stringMatching(/^Close dcgm results/)])
+            await opener('healthcheck').click()
+            await expect
+                .poll(selectedRows)
+                .toEqual([expect.stringMatching(/^Close healthcheck results/)])
+            await expect(page).toHaveURL(
+                reportURL(mixed, selection(single[0], '/results/tests/1'))
+            )
+            await opener('healthcheck').focus()
+            await opener('healthcheck').press('Enter')
+            await expect(opener('healthcheck')).toHaveJSProperty(
+                'expanded',
+                false
+            )
+            await expect.poll(selectedRows).toEqual([])
+        } finally {
+            await accessibility.detach()
+        }
+    })
+
+    await test.step('searchable filters preserve totals and survive a reload', async () => {
+        await expect(shown).toHaveCount(0)
+        await searchOption(page, 'Test', 'dcg', 'dcgm')
+        await expect(shown).toHaveText('Showing 36 of 511 results')
+        await expect(page.getByTestId('report-results-activate')).toHaveCount(1)
+        await clearOption(page, 'Test')
+        await searchOption(page, 'Node', 'rack-a-02', 'rack-a-02')
+        await expect(shown).toHaveText('Showing 18 of 511 results')
+        await clearOption(page, 'Node')
+        await searchOption(page, 'Test', 'health', 'healthcheck')
+        await searchOption(page, 'Node', 'rack-a-01', 'rack-a-01')
+        await chooseOption(page, 'Status', 'FAIL')
+        await expect(shown).toHaveText('Showing 1 of 511 results')
+        await expect(row('healthcheck')).toContainText('69 / 72 passed')
+        await page.reload()
+        await expect(shown).toHaveText('Showing 1 of 511 results')
+        await expect(filterControl(page, 'Test')).toHaveValue('healthcheck')
+        await expect(filterControl(page, 'Node')).toHaveValue('rack-a-01')
+        await expect(filterControl(page, 'Status')).toHaveJSProperty(
+            'value',
+            'FAIL'
+        )
+        await expect(page.getByTestId('report-summary-results')).toContainText(
+            '506 / 511 tests passed'
+        )
+        await clearOption(page, 'Test')
+        await clearOption(page, 'Node')
+        await expect(shown).toHaveText('Showing 5 of 511 results')
+        await expect(page.getByTestId('report-results-activate')).toHaveText([
+            /^healthcheck/,
+            /^Multi-Node_NCCL/,
+            /^NodeGroupValidator/,
+        ])
+    })
+
+    await test.step('hiding the selected record closes it and Back restores the earlier selection', async () => {
+        await opener('healthcheck').click()
+        const failed = page.url()
+        await chooseOption(page, 'Status', 'PASS')
+        await expect(opener('healthcheck')).toHaveJSProperty('expanded', false)
+        await opener('healthcheck').click()
+        await expect(page).toHaveURL(
+            reportURL(
+                mixed,
+                selection(single[0], '/results/tests/0', {
+                    report_status: 'PASS',
+                })
+            )
+        )
+        await page.goBack()
+        await expect(opener('healthcheck')).toHaveJSProperty('expanded', false)
+        await page.goBack()
+        await expect(page).toHaveURL(failed)
+        await expect(opener('healthcheck')).toHaveJSProperty('expanded', true)
+        await searchOption(page, 'Node', 'rack-a-02', 'rack-a-02')
+        await expect(phaseCard(page, 'Single node')).toContainText(
+            'No results match these filters.'
+        )
+        await clearOption(page, 'Node')
+        await expect(opener('healthcheck')).toHaveJSProperty('expanded', false)
+    })
+
+    await test.step('a shared selection hidden by filters is replaced without losing independent state or notices', async () => {
+        await openReport(page, mixed)
+        await openReport(
+            page,
+            mixed,
+            selection(single[0], '/results/tests/0', {
+                report_status: 'FAIL',
+                report_configuration: '1',
+                report_expanded: '1',
+                report_reasoning: '1',
+                report_metric_query: 'x',
+                report_metric_page: '2',
+                report_settings: '2',
+            })
+        )
+        const closed = reportURL(
+            mixed,
+            '&report_status=FAIL&report_configuration=1'
+        )
+        await expect(page).toHaveURL(closed)
+        await expect(page.getByTestId('report-link-rejected')).toHaveText(
+            'Invalid report link (settings).'
+        )
+        await expect(opener('healthcheck')).toHaveJSProperty('expanded', false)
+        await opener('healthcheck').click()
+        await expect(opener('healthcheck')).toHaveJSProperty('expanded', true)
+        await expect(page.getByTestId('report-link-rejected')).toHaveCount(0)
+        await page.goBack()
+        await expect(page).toHaveURL(closed)
+        await page.goBack()
+        await expect(page).toHaveURL(reportURL(mixed))
+    })
+
+    await test.step('the table and header count the same recorded results in an all-passing run', async () => {
+        await openReport(page, seededReport(testData, 'ALL_PASSED'))
+        await expect(page.getByTestId('report-summary-attention')).toHaveText(
+            /^Failed tests\s*None$/
+        )
+        const listed = (
+            await page
+                .getByTestId('report-results-activate')
+                .getByText(/^\d+ summary results?/)
+                .allTextContents()
+        ).reduce((sum, text) => {
+            return sum + Number(/(\d+) summary results?/.exec(text)?.[1])
+        }, 0)
+        expect(listed).toBe(511)
+        await expect(page.getByTestId('report-summary-results')).toContainText(
+            '511 / 511 tests passed'
+        )
+    })
+
+    await test.step('a phase fragment reaches its block start after preceding rows load', async () => {
+        const response = page.waitForResponse(matchesURL(isOverview(mixed)))
+        await openReport(page, mixed)
+        const { phases } = (await (await response).json()) as {
+            phases: { key: string; name: string }[]
+        }
+        const id = phases.find((phase) => {
+            return phase.name === 'Workload'
+        })!.key
+        const release = await holdReads(
+            page,
+            isSourceRead('document', multi[0])
+        )
+        const arrived = page.waitForRequest(
+            matchesURL(isSourceRead('document', multi[0]))
+        )
+        const size = page.viewportSize()
+        await page.setViewportSize({ width: 1200, height: 500 })
+        await page.goto('about:blank')
+        await openReport(page, mixed, `#${id}`)
+        await arrived
+        const card = phaseCard(page, 'Workload')
+        function offset(): Promise<number> {
+            return card.evaluate((element) => {
+                return (
+                    element.getBoundingClientRect().top -
+                    element.closest('main')!.getBoundingClientRect().top
+                )
+            })
+        }
+        try {
+            await expect(card).toBeFocused()
+            const loaded = sourceResponses(page, [multi[0]], ['document'])
+            release()
+            await loaded
+            await expect(
+                resultRow(page, 'multinode_network_nvl')
+            ).toContainText('4 summary results')
+            await expect.poll(offset).toBeLessThanOrEqual(1)
+            await expect.poll(offset).toBeGreaterThanOrEqual(-1)
+        } finally {
+            release()
+            await page.unrouteAll({ behavior: 'wait' })
+            if (size) await page.setViewportSize(size)
+        }
+    })
 })
